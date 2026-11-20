@@ -15,6 +15,7 @@ class Settings(BaseSettings):
     app_name: str = "EvidenceDesk"
     app_version: str = "0.1.0"
     debug: bool = False
+    max_upload_bytes: int = 10 * 1024 * 1024
 
 
 settings = Settings()
