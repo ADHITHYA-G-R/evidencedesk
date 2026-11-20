@@ -16,6 +16,9 @@ class Settings(BaseSettings):
     app_version: str = "0.1.0"
     debug: bool = False
     max_upload_bytes: int = 10 * 1024 * 1024
+    chunk_max_tokens: int = 500
+    chunk_overlap_tokens: int = 75
+    tokenizer_encoding: str = "cl100k_base"
 
 
 settings = Settings()
