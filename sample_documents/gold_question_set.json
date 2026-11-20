@@ -1,0 +1,151 @@
+[
+  {
+    "id": "Q01",
+    "question": "What is the payment term in the Northstar supplier agreement?",
+    "expected_answer": "30 calendar days after receipt of a correct invoice and acceptance of the relevant goods.",
+    "source_file": "01_supplier_framework_agreement.pdf",
+    "source_pages": [
+      1
+    ],
+    "answerability": "answerable"
+  },
+  {
+    "id": "Q02",
+    "question": "How many business days does the Buyer have to inspect delivered goods?",
+    "expected_answer": "7 business days after delivery.",
+    "source_file": "01_supplier_framework_agreement.pdf",
+    "source_pages": [
+      1
+    ],
+    "answerability": "answerable"
+  },
+  {
+    "id": "Q03",
+    "question": "What is the initial term of the Northstar agreement?",
+    "expected_answer": "24 months.",
+    "source_file": "01_supplier_framework_agreement.pdf",
+    "source_pages": [
+      2
+    ],
+    "answerability": "answerable"
+  },
+  {
+    "id": "Q04",
+    "question": "What is the Tier 2 hotel nightly limit in the Orbital Works travel policy?",
+    "expected_answer": "INR 4,500 before tax.",
+    "source_file": "02_employee_travel_policy.pdf",
+    "source_pages": [
+      1
+    ],
+    "answerability": "answerable"
+  },
+  {
+    "id": "Q05",
+    "question": "How long do employees have to submit travel expense claims?",
+    "expected_answer": "15 calendar days after completing travel.",
+    "source_file": "02_employee_travel_policy.pdf",
+    "source_pages": [
+      2
+    ],
+    "answerability": "answerable"
+  },
+  {
+    "id": "Q06",
+    "question": "Did the finance meeting approve increasing the Tier 1 hotel limit to INR 7,200?",
+    "expected_answer": "No. The proposal was deferred pending cost analysis; the existing policy remains in force unless formally revised and reissued.",
+    "source_file": "03_finance_meeting_minutes.pdf",
+    "source_pages": [
+      1
+    ],
+    "answerability": "answerable"
+  },
+  {
+    "id": "Q07",
+    "question": "What is the current Tier 1 hotel limit, considering both the travel policy and meeting minutes?",
+    "expected_answer": "INR 6,500 before tax. The meeting discussed INR 7,200 as a proposal but explicitly did not approve a policy change.",
+    "source_file": "02_employee_travel_policy.pdf; 03_finance_meeting_minutes.pdf",
+    "source_pages": [
+      1,
+      1
+    ],
+    "answerability": "cross_document"
+  },
+  {
+    "id": "Q08",
+    "question": "What was the recorded filter differential pressure during the data centre incident?",
+    "expected_answer": "38 kPa; the stated internal maintenance threshold was 30 kPa.",
+    "source_file": "04_data_centre_incident_report.pdf",
+    "source_pages": [
+      1
+    ],
+    "answerability": "answerable"
+  },
+  {
+    "id": "Q09",
+    "question": "At what time did the secondary cooling pump activate manually?",
+    "expected_answer": "09:56 IST.",
+    "source_file": "04_data_centre_incident_report.pdf",
+    "source_pages": [
+      1
+    ],
+    "answerability": "answerable"
+  },
+  {
+    "id": "Q10",
+    "question": "Was the root cause of the data centre incident conclusively confirmed?",
+    "expected_answer": "No. A partially obstructed filter was considered the most likely contributing factor, but the report calls this preliminary and notes incomplete logs.",
+    "source_file": "04_data_centre_incident_report.pdf",
+    "source_pages": [
+      1
+    ],
+    "answerability": "answerable"
+  },
+  {
+    "id": "Q11",
+    "question": "What is the pH value for sample B-01?",
+    "expected_answer": "Not available; the table reports N/A due to an instrument fault.",
+    "source_file": "05_field_study_edge_cases.pdf",
+    "source_pages": [
+      1
+    ],
+    "answerability": "answerable_with_missing_value"
+  },
+  {
+    "id": "Q12",
+    "question": "What was the exact handwritten notebook observation for sample A-02?",
+    "expected_answer": "The PDF does not contain the notebook image, so the exact handwritten observation cannot be verified from this document.",
+    "source_file": "05_field_study_edge_cases.pdf",
+    "source_pages": [
+      1
+    ],
+    "answerability": "insufficient_evidence"
+  },
+  {
+    "id": "Q13",
+    "question": "What is the Supplier's GSTIN?",
+    "expected_answer": "Not stated in the provided agreement.",
+    "source_file": "01_supplier_framework_agreement.pdf",
+    "source_pages": [],
+    "answerability": "unanswerable"
+  },
+  {
+    "id": "Q14",
+    "question": "Which team owns testing the automatic pump switchover, and what is the target date?",
+    "expected_answer": "Controls team; 22 October 2026.",
+    "source_file": "04_data_centre_incident_report.pdf",
+    "source_pages": [
+      2
+    ],
+    "answerability": "answerable"
+  },
+  {
+    "id": "Q15",
+    "question": "Can contractors automatically claim travel expenses under the Orbital Works policy?",
+    "expected_answer": "No. Contractors are covered only when their contract expressly incorporates the policy.",
+    "source_file": "02_employee_travel_policy.pdf",
+    "source_pages": [
+      1
+    ],
+    "answerability": "answerable"
+  }
+]
