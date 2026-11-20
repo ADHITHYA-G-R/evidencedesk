@@ -17,10 +17,16 @@ _SENTENCE_SPLIT_RE = re.compile(r"(?<=[.!?])\s+")
 
 @dataclass(frozen=True, slots=True)
 class _Unit:
-    """Atomic text unit that fits within the configured chunk size."""
+    """Atomic text unit that fits within the configured chunk size.
+
+    ``carries_overlap`` is True when this unit already contains the configured
+    overlap against the previous unit (used for sliding token windows). Packing
+    must not prepend an additional overlap prefix in that case.
+    """
 
     text: str
     join_prefix: str
+    carries_overlap: bool = False
 
 
 def _split_paragraphs(text: str) -> list[str]:
@@ -33,19 +39,70 @@ def _split_sentences(text: str) -> list[str]:
     return [part for part in _SENTENCE_SPLIT_RE.split(text) if part != ""]
 
 
-def _split_tokens(text: str, max_tokens: int, tokenizer: Tokenizer) -> list[str]:
-    """Split text into contiguous token windows of at most ``max_tokens``."""
+def _split_tokens(
+    text: str,
+    max_tokens: int,
+    overlap_tokens: int,
+    tokenizer: Tokenizer,
+) -> list[str]:
+    """Split text into sliding token windows of at most ``max_tokens``.
+
+    Consecutive windows advance by ``max_tokens - overlap_tokens`` so that each
+    window after the first already includes the configured overlap. Example with
+    max=500 and overlap=75:
+
+    - window 1: tokens [0, 500)
+    - window 2: tokens [425, 925)
+    - window 3: tokens [850, 1350)
+    """
     token_ids = tokenizer.encode(text)
     if not token_ids:
         return []
 
+    if len(token_ids) <= max_tokens:
+        return [tokenizer.decode(token_ids)]
+
+    step = max_tokens - overlap_tokens
     pieces: list[str] = []
-    for start in range(0, len(token_ids), max_tokens):
-        pieces.append(tokenizer.decode(token_ids[start : start + max_tokens]))
+    start = 0
+    while start < len(token_ids):
+        end = min(start + max_tokens, len(token_ids))
+        pieces.append(tokenizer.decode(token_ids[start:end]))
+        if end >= len(token_ids):
+            break
+        start += step
+
     return pieces
 
 
-def _make_units(text: str, max_tokens: int, tokenizer: Tokenizer) -> list[_Unit]:
+def _token_windows_as_units(
+    text: str,
+    *,
+    max_tokens: int,
+    overlap_tokens: int,
+    tokenizer: Tokenizer,
+    first_join_prefix: str,
+) -> list[_Unit]:
+    """Create units from sliding token windows for one oversized segment."""
+    pieces = _split_tokens(text, max_tokens, overlap_tokens, tokenizer)
+    units: list[_Unit] = []
+    for piece_index, piece in enumerate(pieces):
+        units.append(
+            _Unit(
+                text=piece,
+                join_prefix=first_join_prefix if piece_index == 0 else "",
+                carries_overlap=piece_index > 0,
+            )
+        )
+    return units
+
+
+def _make_units(
+    text: str,
+    max_tokens: int,
+    overlap_tokens: int,
+    tokenizer: Tokenizer,
+) -> list[_Unit]:
     """Expand page text into units via paragraph → sentence → token preference."""
     units: list[_Unit] = []
 
@@ -53,30 +110,49 @@ def _make_units(text: str, max_tokens: int, tokenizer: Tokenizer) -> list[_Unit]
         paragraph_prefix = "" if paragraph_index == 0 else "\n\n"
 
         if tokenizer.count(paragraph) <= max_tokens:
-            units.append(_Unit(text=paragraph, join_prefix=paragraph_prefix))
+            units.append(
+                _Unit(
+                    text=paragraph,
+                    join_prefix=paragraph_prefix,
+                    carries_overlap=False,
+                )
+            )
             continue
 
         sentences = _split_sentences(paragraph)
         if not sentences:
-            # Extremely defensive: fall back to token windows for odd inputs.
-            for piece_index, piece in enumerate(
-                _split_tokens(paragraph, max_tokens, tokenizer)
-            ):
-                prefix = paragraph_prefix if piece_index == 0 else ""
-                units.append(_Unit(text=piece, join_prefix=prefix))
+            units.extend(
+                _token_windows_as_units(
+                    paragraph,
+                    max_tokens=max_tokens,
+                    overlap_tokens=overlap_tokens,
+                    tokenizer=tokenizer,
+                    first_join_prefix=paragraph_prefix,
+                )
+            )
             continue
 
         for sentence_index, sentence in enumerate(sentences):
             sentence_prefix = paragraph_prefix if sentence_index == 0 else " "
             if tokenizer.count(sentence) <= max_tokens:
-                units.append(_Unit(text=sentence, join_prefix=sentence_prefix))
+                units.append(
+                    _Unit(
+                        text=sentence,
+                        join_prefix=sentence_prefix,
+                        carries_overlap=False,
+                    )
+                )
                 continue
 
-            for piece_index, piece in enumerate(
-                _split_tokens(sentence, max_tokens, tokenizer)
-            ):
-                prefix = sentence_prefix if piece_index == 0 else ""
-                units.append(_Unit(text=piece, join_prefix=prefix))
+            units.extend(
+                _token_windows_as_units(
+                    sentence,
+                    max_tokens=max_tokens,
+                    overlap_tokens=overlap_tokens,
+                    tokenizer=tokenizer,
+                    first_join_prefix=sentence_prefix,
+                )
+            )
 
     return units
 
@@ -143,8 +219,16 @@ def _pack_page_chunks(
     overlap_tokens: int,
     tokenizer: Tokenizer,
 ) -> list[str]:
-    """Pack a single page into overlapping, token-limited chunk strings."""
-    units = _make_units(text, max_tokens, tokenizer)
+    """Pack a single page into overlapping, token-limited chunk strings.
+
+    Overlap is applied exactly once per boundary:
+
+    - Ordinary units: packing prepends up to ``overlap_tokens`` from the previous
+      chunk when they fit under ``max_tokens``.
+    - Sliding token windows: consecutive windows already contain overlap, marked
+      with ``carries_overlap=True``, so packing does not prepend again.
+    """
+    units = _make_units(text, max_tokens, overlap_tokens, tokenizer)
     if not units:
         return []
 
@@ -154,7 +238,12 @@ def _pack_page_chunks(
 
     while index < len(units):
         prefix = ""
-        if previous_chunk is not None and overlap_tokens > 0:
+        apply_packing_overlap = (
+            previous_chunk is not None
+            and overlap_tokens > 0
+            and not units[index].carries_overlap
+        )
+        if apply_packing_overlap:
             prefix = _take_last_tokens(previous_chunk, overlap_tokens, tokenizer)
             prefix = _fit_overlap_prefix(
                 prefix,
@@ -165,6 +254,12 @@ def _pack_page_chunks(
 
         packed: list[_Unit] = []
         while index < len(units):
+            # Sliding windows that already carry overlap are emitted alone when
+            # they are the first unit in this chunk; additional non-overlapping
+            # units may still be packed after a short final window.
+            if packed and units[index].carries_overlap:
+                break
+
             candidate_units = packed + [units[index]]
             candidate = _compose_chunk(prefix, candidate_units)
             if tokenizer.count(candidate) <= max_tokens:
@@ -174,7 +269,7 @@ def _pack_page_chunks(
                 break
 
         if not packed:
-            # Unit sizing guarantees a single unit fits without a prefix.
+            # Unit sizing guarantees a single unit fits without a packing prefix.
             packed = [units[index]]
             index += 1
             prefix = ""
