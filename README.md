@@ -71,7 +71,7 @@ The API will be available at `http://127.0.0.1:8000`.
 - Health check: [http://127.0.0.1:8000/health](http://127.0.0.1:8000/health)
 - Interactive docs: [http://127.0.0.1:8000/docs](http://127.0.0.1:8000/docs)
 
-Optional configuration can be provided via a `.env` file in the working directory (typically `backend/` when running Uvicorn from there). Supported settings include:
+Optional configuration can be provided via a single `.env` file at the **project root** (next to `requirements.txt`). Its location does not depend on the directory you launch Python or Uvicorn from, and no other directory is searched. Process environment variables take precedence over `.env`, which takes precedence over built-in defaults. Alembic ignores `.env` and requires `EVIDENCEDESK_DATABASE_URL` in the process environment. Supported settings include:
 
 | Variable       | Default         | Description                |
 |----------------|-----------------|----------------------------|
