@@ -46,6 +46,9 @@ INTERFACE_MODELS = {
     "InvestigationReport": investigation_schemas.InvestigationReportResponse,
     "ProviderStatus": system_schemas.ProviderStatus,
     "SystemStatus": system_schemas.SystemStatusResponse,
+    "EmbeddingCoverage": system_schemas.EmbeddingCoverage,
+    "LLMModelOption": system_schemas.LLMModelOption,
+    "LLMModelList": system_schemas.LLMModelListResponse,
     "Overview": system_schemas.OverviewResponse,
 }
 

@@ -5,6 +5,7 @@ from __future__ import annotations
 import re
 from collections.abc import Sequence
 from dataclasses import dataclass
+from typing import Any
 
 from sqlalchemy.orm import Session
 
@@ -16,6 +17,7 @@ from app.services.llm import (
     LLMModelIdentity,
     LLMProvider,
     LLMUnavailableError,
+    LLMUsage,
     PromptEvidenceItem,
     RawGroundedLLMResponse,
     build_llm_provider,
@@ -136,6 +138,13 @@ class GroundedQAResult:
     verification_limitations: str
     warnings: tuple[str, ...]
     llm_identity: LLMModelIdentity | None
+    llm_usage: dict[str, Any] | None = None
+
+
+def _usage_dict(provider: object) -> dict[str, Any] | None:
+    """Token metadata the provider recorded for its last call (no prompts or document text)."""
+    usage = getattr(provider, "last_usage", None)
+    return usage.as_dict() if isinstance(usage, LLMUsage) else None
 
 
 def _normalize_ws(text: str) -> str:
@@ -361,8 +370,9 @@ def answer_question(
     resolved_llm = llm_provider if llm_provider is not None else build_llm_provider(settings)
     if resolved_llm is None:
         raise LLMUnavailableError(
-            "LLM provider is not configured. Configure LLM_PROVIDER='openai_compatible', "
-            "LLM_MODEL, and EVIDENCEDESK_LLM_API_KEY (or a local OpenAI-compatible endpoint)."
+            "LLM provider is not configured. Set LLM_PROVIDER ('anthropic' or "
+            "'openai_compatible'), LLM_MODEL and EVIDENCEDESK_LLM_API_KEY "
+            "(a key is optional only for a local OpenAI-compatible endpoint)."
         )
 
     warnings = list(retrieval.warnings)
@@ -488,4 +498,5 @@ def answer_question(
         verification_limitations=VERIFICATION_LIMITATIONS,
         warnings=deduped_warnings,
         llm_identity=resolved_llm.identity,
+        llm_usage=_usage_dict(resolved_llm),
     )

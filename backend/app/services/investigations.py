@@ -314,7 +314,12 @@ def _persist_qa_entry(
                 "limitations": result.verification_limitations,
             }
         ),
-        coverage_json=_dumps({"excluded_legacy_document_ids": list(result.excluded_legacy_document_ids)}),
+        coverage_json=_dumps(
+            {
+                "excluded_legacy_document_ids": list(result.excluded_legacy_document_ids),
+                **({"provider_usage": result.llm_usage} if result.llm_usage else {}),
+            }
+        ),
         verification_passed=result.verification_passed,
         retrieval_mode=result.retrieval_mode.value,
         llm_provider=result.llm_identity.provider if result.llm_identity else None,

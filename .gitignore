@@ -93,6 +93,11 @@ logs/
 *.sqlite3-journal
 *.sqlite3.bak
 
+# Downloaded embedding models (large binaries) and live evaluation output, which
+# contains model answers about the evaluated documents.
+/models/
+/evaluation_results/
+
 # Frontend (Next.js)
 /frontend/node_modules/
 /frontend/.next/

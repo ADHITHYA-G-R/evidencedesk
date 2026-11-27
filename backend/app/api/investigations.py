@@ -51,12 +51,8 @@ from app.services.investigations import (
     update_finding_review,
     update_investigation,
 )
-from app.services.llm import (
-    LLMCredentialsError,
-    LLMGenerationError,
-    LLMOutputFormatError,
-    LLMUnavailableError,
-)
+from app.api.llm_errors import llm_http_exception
+from app.services.llm import LLMError
 from app.services.qa import VERIFICATION_LIMITATIONS
 from app.services.retrieval import DocumentScopeError, InvalidQueryError
 
@@ -87,10 +83,8 @@ def _map_generation_errors(exc: Exception) -> HTTPException:
         return HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc))
     if isinstance(exc, InvestigationNotFoundError):
         return _not_found(exc)
-    if isinstance(exc, LLMUnavailableError):
-        return HTTPException(status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail=str(exc))
-    if isinstance(exc, (LLMCredentialsError, LLMGenerationError, LLMOutputFormatError)):
-        return HTTPException(status_code=status.HTTP_502_BAD_GATEWAY, detail=str(exc))
+    if isinstance(exc, LLMError):
+        return llm_http_exception(exc)
     logger.exception("Unhandled investigation failure", exc_info=exc)
     return HTTPException(
         status_code=status.HTTP_500_INTERNAL_SERVER_ERROR, detail="The request could not be completed."

@@ -180,6 +180,18 @@ export interface EvidenceSnapshot {
   created_at: string;
 }
 
+/** Token metadata from the model provider; never contains prompts or document text. */
+export interface ProviderUsage {
+  provider?: string;
+  model?: string;
+  request_id?: string;
+  input_tokens?: number;
+  output_tokens?: number;
+  thinking_tokens?: number;
+  stop_reason?: string;
+  attempts?: number;
+}
+
 export interface AnalysisCoverage {
   exhaustive?: boolean;
   statement?: string;
@@ -193,6 +205,7 @@ export interface AnalysisCoverage {
   retrieval_mode?: string | null;
   model_coverage_notes?: string | null;
   excluded_legacy_document_ids?: string[];
+  provider_usage?: ProviderUsage;
 }
 
 export interface InvestigationEntry {
@@ -299,6 +312,30 @@ export interface ProviderStatus {
   error: string | null;
 }
 
+export interface EmbeddingCoverage {
+  searchable_documents: number;
+  embedded_documents: number;
+  chunks_total: number;
+  chunks_embedded: number;
+}
+
+export interface LLMModelOption {
+  id: string;
+  display_name: string | null;
+  lifecycle: string | null;
+  max_input_tokens: number | null;
+  max_output_tokens: number | null;
+  structured_outputs: boolean | null;
+  selected: boolean;
+}
+
+export interface LLMModelList {
+  provider: string;
+  configured_model: string | null;
+  configured_model_available: boolean | null;
+  models: LLMModelOption[];
+}
+
 export interface SystemStatus {
   app_name: string;
   app_version: string;
@@ -308,6 +345,7 @@ export interface SystemStatus {
   llm: ProviderStatus;
   embeddings: ProviderStatus;
   retrieval_mode: "hybrid" | "lexical_only" | string;
+  embedding_coverage: EmbeddingCoverage | null;
   supported_formats: { extension: string; label: string }[];
   max_upload_bytes: number;
   investigation_limits: Record<string, number>;

@@ -59,9 +59,125 @@ def _create_user(args: argparse.Namespace) -> int:
     return 0
 
 
+def _list_models(_args: argparse.Namespace) -> int:
+    from app.core.config import settings
+    from app.services.llm import LLMError
+    from app.services.llm_anthropic import build_anthropic_provider
+
+    if (settings.llm_provider or "").strip().lower() != "anthropic":
+        print("LLM_PROVIDER is not 'anthropic'; nothing to list.", file=sys.stderr)
+        return 1
+    try:
+        models = build_anthropic_provider(settings, require_model=False).list_models()
+    except LLMError as exc:
+        print(f"Could not list models: {exc}", file=sys.stderr)
+        return 1
+    configured = (settings.llm_model or "").strip()
+    print(f"{len(models)} model(s) available to this API key (metadata request; no inference):")
+    for model in models:
+        marker = "*" if model.id == configured else " "
+        structured = {True: "yes", False: "no", None: "unknown"}[model.structured_outputs]
+        print(
+            f" {marker} {model.id:<32} {model.display_name or '':<28} "
+            f"context={model.max_input_tokens or '?'} max_output={model.max_output_tokens or '?'} "
+            f"structured_outputs={structured} lifecycle={model.lifecycle or '?'}"
+        )
+    if not configured:
+        print("LLM_MODEL is not set. Choose one of the IDs above and set it in .env.")
+    elif configured not in {m.id for m in models}:
+        print(f"WARNING: configured LLM_MODEL '{configured}' is not in this list.", file=sys.stderr)
+        return 1
+    else:
+        print("* = configured LLM_MODEL")
+    return 0
+
+
+def _embed_missing(args: argparse.Namespace) -> int:
+    from sqlalchemy import func, select
+
+    from app.core.config import settings
+    from app.db.models.chunk import DocumentChunk
+    from app.db.models.document import Document, DocumentStatus
+    from app.db.models.embedding import ChunkEmbedding
+    from app.services.embeddings import EmbeddingError, build_embedding_provider
+    from app.services.retrieval.semantic import persist_document_embeddings
+
+    try:
+        verify_database_schema(engine)
+    except DatabaseSchemaError as exc:
+        print(f"Schema check failed: {exc}", file=sys.stderr)
+        return 1
+    try:
+        provider = build_embedding_provider(settings)
+    except EmbeddingError as exc:
+        print(f"Embedding provider unavailable: {exc}", file=sys.stderr)
+        return 1
+    if provider is None:
+        print("EMBEDDING_PROVIDER is 'none'; nothing to do.", file=sys.stderr)
+        return 1
+    identity = provider.identity
+    print(f"Embedding model: {identity.provider}:{identity.model_name} ({identity.model_version})")
+
+    done = skipped = failed = 0
+    with SessionLocal() as session:
+        documents = session.scalars(
+            select(Document)
+            .where(
+                Document.status == DocumentStatus.PROCESSED,
+                Document.provenance_version.is_not(None),
+            )
+            .order_by(Document.created_at)
+        ).all()
+        ids = [(doc.id, doc.filename) for doc in documents]
+        session.rollback()
+        for document_id, filename in ids:
+            document = session.get(Document, document_id)
+            if document is None or document.requires_reprocessing:
+                skipped += 1
+                continue
+            chunk_total = session.scalar(
+                select(func.count(DocumentChunk.id)).where(DocumentChunk.document_id == document_id)
+            )
+            stored = session.scalar(
+                select(func.count(ChunkEmbedding.id)).where(
+                    ChunkEmbedding.document_id == document_id,
+                    ChunkEmbedding.provider == identity.provider,
+                    ChunkEmbedding.model_name == identity.model_name,
+                    ChunkEmbedding.model_version == identity.model_version,
+                    ChunkEmbedding.processing_signature == document.processing_signature(),
+                )
+            )
+            session.rollback()
+            if not args.force and chunk_total and stored >= chunk_total:
+                skipped += 1
+                print(f"  skip   {filename} ({stored}/{chunk_total} chunks already embedded)")
+                continue
+            try:
+                document = session.get(Document, document_id)
+                count = persist_document_embeddings(session, document=document, provider=provider)
+            except Exception as exc:  # noqa: BLE001 - per-document failure is reported, run continues
+                session.rollback()
+                failed += 1
+                print(f"  FAILED {filename}: {type(exc).__name__}: {exc}", file=sys.stderr)
+                continue
+            done += 1
+            print(f"  embed  {filename}: {count} chunk(s)")
+    print(f"Embedded {done} document(s); skipped {skipped}; failed {failed}.")
+    return 1 if failed else 0
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="python -m app.cli")
     sub = parser.add_subparsers(dest="command", required=True)
+    sub.add_parser(
+        "list-models",
+        help="List the Anthropic models the configured API key can use (no inference, free).",
+    )
+    embed = sub.add_parser(
+        "embed-missing",
+        help="Generate stored embeddings for processed documents that lack them (local model).",
+    )
+    embed.add_argument("--force", action="store_true", help="Re-embed even if vectors already exist.")
     create = sub.add_parser("create-user", help="Create an administrator or analyst account.")
     create.add_argument("--username", required=True)
     create.add_argument("--role", choices=["admin", "analyst"], required=True)
@@ -76,6 +192,10 @@ def main(argv: list[str] | None = None) -> int:
     args = parser.parse_args(argv)
     if args.command == "create-user":
         return _create_user(args)
+    if args.command == "list-models":
+        return _list_models(args)
+    if args.command == "embed-missing":
+        return _embed_missing(args)
     return 2
 
 

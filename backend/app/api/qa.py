@@ -8,6 +8,7 @@ from fastapi import APIRouter, Depends, HTTPException, status
 from sqlalchemy.orm import Session
 
 from app.api.deps import get_current_principal
+from app.api.llm_errors import llm_http_exception
 from app.db.session import get_db
 from app.services.access import Principal
 from app.schemas.qa import (
@@ -18,12 +19,7 @@ from app.schemas.qa import (
     QuestionAnswerRequest,
     QuestionAnswerResponse,
 )
-from app.services.llm import (
-    LLMCredentialsError,
-    LLMGenerationError,
-    LLMOutputFormatError,
-    LLMUnavailableError,
-)
+from app.services.llm import LLMError
 from app.services.qa import GroundedQAResult, answer_question
 from app.services.retrieval import DocumentScopeError, InvalidQueryError
 
@@ -127,16 +123,8 @@ def ask_grounded_question(
             status_code=exc.status_code,
             detail=str(exc),
         ) from None
-    except LLMUnavailableError as exc:
-        raise HTTPException(
-            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
-            detail=str(exc),
-        ) from None
-    except (LLMCredentialsError, LLMGenerationError, LLMOutputFormatError) as exc:
-        raise HTTPException(
-            status_code=status.HTTP_502_BAD_GATEWAY,
-            detail=str(exc),
-        ) from None
+    except LLMError as exc:
+        raise llm_http_exception(exc) from None
     except Exception:
         logger.exception("Unhandled failure in /qa endpoint")
         raise HTTPException(

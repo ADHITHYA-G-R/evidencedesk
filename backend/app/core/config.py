@@ -73,8 +73,11 @@ class Settings(BaseSettings):
     embedding_timeout_seconds: float = Field(default=30.0, gt=0)
     embedding_batch_size: int = Field(default=32, ge=1, le=256)
     onnx_embedding_model_dir: str | None = None
+    # Unset means the model's own sentence_bert_config.json limit (else 512).
+    onnx_embedding_max_length: int | None = Field(default=None, ge=8, le=8192)
 
-    # Grounded LLM provider configuration ("none", "openai_compatible")
+    # Grounded LLM provider configuration ("none", "openai_compatible", "anthropic").
+    # EVIDENCEDESK_LLM_API_KEY and LLM_MODEL are shared by every provider.
     llm_provider: str = "none"
     llm_base_url: str = "https://api.openai.com/v1"
     llm_api_key: SecretStr | None = Field(
@@ -83,9 +86,29 @@ class Settings(BaseSettings):
     )
     llm_model: str | None = None
     llm_timeout_seconds: float = Field(default=60.0, gt=0)
+    # Ignored by the anthropic provider: API version 2026-10-21 rejects temperature.
     llm_temperature: float = Field(default=0.0, ge=0.0, le=2.0)
+    # Response budget per question; anthropic adds ANTHROPIC_THINKING_HEADROOM_TOKENS on top.
     llm_max_output_tokens: int = Field(default=1000, ge=128, le=8192)
     llm_max_context_chunks: int = Field(default=8, ge=1, le=20)
+    # Bounded retries for transient upstream failures (connection errors, 429 with
+    # retry-after, 500/503/529). Read timeouts are never retried: the request may
+    # already have been processed and billed.
+    llm_max_retries: int = Field(default=2, ge=0, le=5)
+    llm_retry_max_wait_seconds: float = Field(default=20.0, ge=0, le=120)
+
+    # Anthropic Messages API ("anthropic" provider).
+    anthropic_base_url: str = "https://api.anthropic.com"
+    anthropic_api_version: str = "2026-10-21"
+    # Only needed for API keys that are not scoped to a single workspace.
+    anthropic_workspace_id: str | None = None
+    # "low" | "medium" | "high" | "xhigh" | "max"; unset uses the model default.
+    anthropic_effort: str | None = None
+    # "adaptive" | "between_tools" | "disabled"; unset uses the model default.
+    anthropic_thinking: str | None = None
+    # Extra max_tokens allowed for model thinking, which counts toward max_tokens.
+    anthropic_thinking_headroom_tokens: int = Field(default=8000, ge=0, le=64000)
+    anthropic_structured_outputs: bool = True
 
     # Directory for stored uploads. Unset means <project root>/data/uploads.
     upload_dir: str | None = Field(default=None, validation_alias="EVIDENCEDESK_UPLOAD_DIR")

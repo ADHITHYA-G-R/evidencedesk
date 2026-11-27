@@ -1,6 +1,6 @@
 "use client";
 
-import { RefreshCw, UserPlus } from "lucide-react";
+import { RefreshCw, ShieldCheck, UserPlus } from "lucide-react";
 import { useState, type FormEvent } from "react";
 
 import { Button, KeyValue, Notice, PageHeader, Panel, Spinner, Tag } from "@/components/ui";
@@ -8,7 +8,7 @@ import { API_BASE_URL, api } from "@/lib/api";
 import { useAuth } from "@/lib/auth";
 import { errorMessage, formatBytes, formatDateTime } from "@/lib/format";
 import { useSystemStatus } from "@/lib/system-status";
-import type { ProviderStatus, Role, UserResponse } from "@/lib/types";
+import type { LLMModelList, ProviderStatus, Role, SystemStatus, UserResponse } from "@/lib/types";
 import { useResource } from "@/lib/use-resource";
 
 function ProviderValue({ status }: { status: ProviderStatus }) {
@@ -31,6 +31,71 @@ function ProviderValue({ status }: { status: ProviderStatus }) {
         </Tag>
       ) : null}
     </span>
+  );
+}
+
+function retrievalLabel(data: SystemStatus): string {
+  if (data.retrieval_mode !== "hybrid") return "Lexical only (BM25)";
+  const coverage = data.embedding_coverage;
+  if (!coverage) return "Hybrid (lexical + semantic)";
+  return `Hybrid (lexical + semantic) · ${coverage.embedded_documents} of ${coverage.searchable_documents} documents embedded`;
+}
+
+function ModelAccessCheck() {
+  const [result, setResult] = useState<LLMModelList | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const [checking, setChecking] = useState(false);
+
+  async function check() {
+    setChecking(true);
+    setError(null);
+    try {
+      setResult(await api.llmModels());
+    } catch (err) {
+      setResult(null);
+      setError(errorMessage(err));
+    } finally {
+      setChecking(false);
+    }
+  }
+
+  return (
+    <div className="mt-4 border-t border-line pt-4 text-sm">
+      <div className="flex flex-wrap items-center gap-3">
+        <Button className="h-8 text-xs" icon={<ShieldCheck className="size-4" />} busy={checking} onClick={() => void check()}>
+          Check model access
+        </Button>
+        <span className="text-xs text-muted">Lists the models this API key can use. No documents are sent and no tokens are billed.</span>
+      </div>
+      {error ? <div className="mt-3"><Notice tone="error">{error}</Notice></div> : null}
+      {result ? (
+        <div className="mt-3 space-y-2">
+          {result.configured_model_available === false ? (
+            <Notice tone="error">
+              The configured model “{result.configured_model}” is not available to this key. Choose one of the models below and set LLM_MODEL.
+            </Notice>
+          ) : result.configured_model_available ? (
+            <Notice tone="success">The configured model “{result.configured_model}” is available to this key.</Notice>
+          ) : (
+            <Notice>LLM_MODEL is not set. Choose one of the models below.</Notice>
+          )}
+          <ul className="divide-y divide-line rounded-md border border-line">
+            {result.models.map((model) => (
+              <li key={model.id} className="flex flex-wrap items-center justify-between gap-2 px-3 py-2">
+                <span>
+                  <span className="font-mono text-xs">{model.id}</span>
+                  {model.display_name ? <span className="ml-2 text-muted">{model.display_name}</span> : null}
+                </span>
+                <span className="flex items-center gap-2 text-xs text-muted">
+                  {model.structured_outputs ? <Tag tone="neutral">Structured outputs</Tag> : null}
+                  {model.selected ? <Tag tone="ok">Selected</Tag> : null}
+                </span>
+              </li>
+            ))}
+          </ul>
+        </div>
+      ) : null}
+    </div>
   );
 }
 
@@ -250,14 +315,21 @@ export default function SettingsPage() {
               items={[
                 ["Language model", <ProviderValue key="llm" status={data.llm} />],
                 ["Embeddings", <ProviderValue key="emb" status={data.embeddings} />],
-                ["Retrieval mode", data.retrieval_mode === "hybrid" ? "Hybrid (lexical + semantic)" : "Lexical only (BM25)"],
+                ["Retrieval mode", retrievalLabel(data)],
               ]}
             />
+            {data.embeddings.configured && data.retrieval_mode !== "hybrid" ? (
+              <p className="mt-3 text-xs text-medium">
+                An embedding model is configured but no document has stored vectors yet, so search is lexical only. Run{" "}
+                <span className="font-mono">python -m app.cli embed-missing</span> from the backend folder, or re-process documents.
+              </p>
+            ) : null}
             {data.llm.endpoint_scope === "remote" ? (
               <p className="mt-3 text-xs text-medium">
                 The language model endpoint is remote: retrieved passages are sent to that provider when questions are asked or analyses run.
               </p>
             ) : null}
+            {user?.role === "admin" && data.llm.provider === "anthropic" ? <ModelAccessCheck /> : null}
           </Panel>
           <Panel title="Supported formats">
             <ul className="space-y-1 text-sm">

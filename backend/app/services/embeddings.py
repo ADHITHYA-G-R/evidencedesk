@@ -17,6 +17,7 @@ import hashlib
 import ipaddress
 import json
 import math
+import threading
 import unicodedata
 from collections.abc import Sequence
 from dataclasses import dataclass
@@ -28,7 +29,7 @@ import httpx
 import numpy as np
 from pydantic import SecretStr
 
-from app.core.config import Settings, settings
+from app.core.config import PROJECT_ROOT, Settings, settings
 
 
 class EmbeddingError(Exception):
@@ -324,30 +325,36 @@ class _WordPieceTokenizer:
         return cls(vocab, do_lower_case=do_lower_case, max_length=max_length)
 
     def _basic_tokenize(self, text: str) -> list[str]:
-        cleaned = unicodedata.normalize("NFC", text)
-        if self._do_lower_case:
-            cleaned = cleaned.lower()
-            cleaned = "".join(
-                ch for ch in unicodedata.normalize("NFD", cleaned)
-                if unicodedata.category(ch) != "Mn"
-            )
-        tokens: list[str] = []
-        current: list[str] = []
-        for ch in cleaned:
-            cat = unicodedata.category(ch)
-            if ch.isspace() or cat.startswith("C"):
-                if current:
-                    tokens.append("".join(current))
-                    current.clear()
-            elif cat.startswith("P") or cat.startswith("S") or _is_cjk_char(ord(ch)):
-                if current:
-                    tokens.append("".join(current))
-                    current.clear()
-                tokens.append(ch)
+        """Mirror ``transformers.BasicTokenizer`` (clean, CJK split, lower/strip accents, punctuation)."""
+        cleaned_chars: list[str] = []
+        for ch in text:
+            cp = ord(ch)
+            if cp == 0 or cp == 0xFFFD or _is_control(ch):
+                continue
+            if _is_whitespace(ch):
+                cleaned_chars.append(" ")
+            elif _is_cjk_char(cp):
+                cleaned_chars.extend((" ", ch, " "))
             else:
-                current.append(ch)
-        if current:
-            tokens.append("".join(current))
+                cleaned_chars.append(ch)
+        tokens: list[str] = []
+        for word in "".join(cleaned_chars).split():
+            if self._do_lower_case:
+                word = "".join(
+                    ch for ch in unicodedata.normalize("NFD", word.lower())
+                    if unicodedata.category(ch) != "Mn"
+                )
+            current: list[str] = []
+            for ch in word:
+                if _is_punctuation(ch):
+                    if current:
+                        tokens.append("".join(current))
+                        current = []
+                    tokens.append(ch)
+                else:
+                    current.append(ch)
+            if current:
+                tokens.append("".join(current))
         return tokens
 
     def _wordpiece(self, word: str) -> list[int]:
@@ -404,19 +411,87 @@ def _is_cjk_char(cp: int) -> bool:
         0x4E00 <= cp <= 0x9FFF
         or 0x3400 <= cp <= 0x4DBF
         or 0x20000 <= cp <= 0x2A6DF
+        or 0x2A700 <= cp <= 0x2B73F
+        or 0x2B740 <= cp <= 0x2B81F
+        or 0x2B820 <= cp <= 0x2CEAF
         or 0xF900 <= cp <= 0xFAFF
+        or 0x2F800 <= cp <= 0x2FA1F
     )
 
 
+def _is_whitespace(ch: str) -> bool:
+    return ch in " \t\n\r" or unicodedata.category(ch) == "Zs"
+
+
+def _is_control(ch: str) -> bool:
+    if ch in "\t\n\r":
+        return False
+    return unicodedata.category(ch) in ("Cc", "Cf")
+
+
+def _is_punctuation(ch: str) -> bool:
+    # BERT treats every non-alphanumeric ASCII character as punctuation, plus Unicode P*.
+    cp = ord(ch)
+    if 33 <= cp <= 47 or 58 <= cp <= 64 or 91 <= cp <= 96 or 123 <= cp <= 126:
+        return True
+    return unicodedata.category(ch).startswith("P")
+
+
+def _read_json(path: Path) -> dict[str, Any]:
+    if not path.is_file():
+        return {}
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError):
+        return {}
+    return data if isinstance(data, dict) else {}
+
+
+def _resolve_pooling(directory: Path) -> str:
+    """Pooling declared by a sentence-transformers export; mean when undeclared."""
+    modules = directory / "modules.json"
+    if any(directory.glob("*_Dense")) or "Dense" in (
+        modules.read_text(encoding="utf-8", errors="ignore") if modules.is_file() else ""
+    ):
+        raise EmbeddingUnavailableError(
+            "This embedding model needs a Dense projection layer after pooling, which the "
+            "local ONNX provider does not implement."
+        )
+    cfg = _read_json(directory / "1_Pooling" / "config.json")
+    if not cfg:
+        return "mean"
+    if cfg.get("pooling_mode_cls_token") is True:
+        modes = ["cls"]
+    else:
+        modes = []
+    if cfg.get("pooling_mode_mean_tokens") is True:
+        modes.append("mean")
+    if cfg.get("pooling_mode_max_tokens") is True or cfg.get("pooling_mode_mean_sqrt_len_tokens") is True:
+        modes.append("unsupported")
+    if len(modes) != 1 or modes[0] == "unsupported":
+        raise EmbeddingUnavailableError(
+            "Unsupported pooling configuration in 1_Pooling/config.json; only a single mean or "
+            "CLS pooling mode is supported."
+        )
+    return modes[0]
+
+
 class LocalOnnxEmbeddingProvider:
-    """Offline local embedding provider backed by ``onnxruntime`` + ``vocab.txt``."""
+    """Offline local embedding provider backed by ``onnxruntime`` + ``vocab.txt``.
+
+    Supports BERT-family models with a WordPiece ``vocab.txt``, mean or CLS pooling
+    (read from ``1_Pooling/config.json``) and no Dense head. The sequence limit comes
+    from ``sentence_bert_config.json`` when present, because sentence-transformers
+    models are trained at that length rather than at the position-embedding maximum.
+    """
 
     def __init__(
         self,
         model_dir: str | Path,
         *,
         model_name: str | None = None,
-        max_length: int = 512,
+        max_length: int | None = None,
+        batch_size: int = 32,
         session: Any | None = None,
     ) -> None:
         directory = Path(model_dir)
@@ -431,29 +506,25 @@ class LocalOnnxEmbeddingProvider:
                 "Local ONNX embedding directory must contain 'model.onnx' and 'vocab.txt'."
             )
 
-        config_path = directory / "config.json"
-        tok_config_path = directory / "tokenizer_config.json"
-        do_lower_case = True
-        inferred_dims: int | None = None
-        if config_path.is_file():
-            try:
-                cfg = json.loads(config_path.read_text(encoding="utf-8"))
-                if isinstance(cfg.get("hidden_size"), int):
-                    inferred_dims = cfg["hidden_size"]
-            except (OSError, json.JSONDecodeError):
-                pass
-        if tok_config_path.is_file():
-            try:
-                tcfg = json.loads(tok_config_path.read_text(encoding="utf-8"))
-                if isinstance(tcfg.get("do_lower_case"), bool):
-                    do_lower_case = tcfg["do_lower_case"]
-            except (OSError, json.JSONDecodeError):
-                pass
+        cfg = _read_json(directory / "config.json")
+        tcfg = _read_json(directory / "tokenizer_config.json")
+        stcfg = _read_json(directory / "sentence_bert_config.json")
+        inferred_dims = cfg.get("hidden_size") if isinstance(cfg.get("hidden_size"), int) else None
+        do_lower_case = tcfg.get("do_lower_case") if isinstance(tcfg.get("do_lower_case"), bool) else True
+        position_limit = (
+            cfg["max_position_embeddings"] if isinstance(cfg.get("max_position_embeddings"), int) else 512
+        )
+        if max_length is None:
+            declared = stcfg.get("max_seq_length")
+            max_length = declared if isinstance(declared, int) and declared > 0 else 512
+        self._max_length = max(8, min(max_length, position_limit))
+        self._pooling = _resolve_pooling(directory)
+        self._batch_size = max(1, batch_size)
 
         self._tokenizer = _WordPieceTokenizer.from_vocab_file(
             vocab_path,
             do_lower_case=do_lower_case,
-            max_length=max_length,
+            max_length=self._max_length,
         )
         if session is None:
             try:
@@ -470,13 +541,25 @@ class LocalOnnxEmbeddingProvider:
         else:
             self._session = session
 
-        model_sha = hashlib.sha256(model_path.read_bytes()).hexdigest()[:12]
+        sha = hashlib.sha256()
+        with model_path.open("rb") as handle:
+            for block in iter(lambda: handle.read(1 << 20), b""):
+                sha.update(block)
+        model_sha = sha.hexdigest()[:12]
         self._input_names = {inp.name for inp in self._session.get_inputs()}
+        get_outputs = getattr(self._session, "get_outputs", None)
+        output_names = [out.name for out in get_outputs()] if callable(get_outputs) else []
+        self._output_name = next(
+            (name for name in ("last_hidden_state", "token_embeddings") if name in output_names),
+            None,
+        )
         self._dimensions = inferred_dims
+        # Vectors depend on weights, pooling, sequence limit and tokenizer behaviour, so all
+        # are part of the stored identity; changing any of them requires re-embedding.
         self._identity = EmbeddingModelIdentity(
             provider="onnx_local",
             model_name=(model_name or directory.name).strip() or "onnx_local",
-            model_version=f"onnx-sha256:{model_sha}",
+            model_version=f"onnx-sha256:{model_sha};pool={self._pooling};max={self._max_length};wp=2",
             dimensions=inferred_dims,
         )
 
@@ -484,9 +567,15 @@ class LocalOnnxEmbeddingProvider:
     def identity(self) -> EmbeddingModelIdentity:
         return self._identity
 
-    def embed_texts(self, texts: Sequence[str]) -> list[list[float]]:
-        if not texts:
-            return []
+    @property
+    def pooling(self) -> str:
+        return self._pooling
+
+    @property
+    def max_length(self) -> int:
+        return self._max_length
+
+    def _embed_batch(self, texts: Sequence[str]) -> np.ndarray:
         input_ids, attention_mask, token_type_ids = self._tokenizer.encode_batch(texts)
         feeds: dict[str, np.ndarray] = {}
         if "input_ids" in self._input_names:
@@ -497,7 +586,9 @@ class LocalOnnxEmbeddingProvider:
             feeds["token_type_ids"] = token_type_ids
 
         try:
-            outputs = self._session.run(None, feeds)
+            outputs = self._session.run(
+                [self._output_name] if self._output_name else None, feeds
+            )
         except Exception as exc:  # noqa: BLE001
             raise EmbeddingGenerationError(
                 f"ONNX inference failed: {type(exc).__name__}."
@@ -507,11 +598,13 @@ class LocalOnnxEmbeddingProvider:
             raise EmbeddingGenerationError("ONNX model returned no outputs.")
         tensor = np.asarray(outputs[0], dtype=np.float32)
         if tensor.ndim == 3:
-            # Mean pooling over non-padding tokens
-            mask = attention_mask[:, :, None].astype(np.float32)
-            summed = np.sum(tensor * mask, axis=1)
-            counts = np.clip(np.sum(mask, axis=1), a_min=1e-9, a_max=None)
-            pooled = summed / counts
+            if self._pooling == "cls":
+                pooled = tensor[:, 0, :]
+            else:
+                mask = attention_mask[:, :, None].astype(np.float32)
+                summed = np.sum(tensor * mask, axis=1)
+                counts = np.clip(np.sum(mask, axis=1), a_min=1e-9, a_max=None)
+                pooled = summed / counts
         elif tensor.ndim == 2:
             pooled = tensor
         else:
@@ -522,7 +615,16 @@ class LocalOnnxEmbeddingProvider:
         norms = np.linalg.norm(pooled, axis=1, keepdims=True)
         if not bool(np.all(np.isfinite(norms))) or bool(np.any(norms <= 0.0)):
             raise EmbeddingGenerationError("ONNX inference produced zero-norm or NaN vector.")
-        unit_vectors = pooled / norms
+        return pooled / norms
+
+    def embed_texts(self, texts: Sequence[str]) -> list[list[float]]:
+        if not texts:
+            return []
+        batches = [
+            self._embed_batch(texts[offset : offset + self._batch_size])
+            for offset in range(0, len(texts), self._batch_size)
+        ]
+        unit_vectors = np.concatenate(batches, axis=0)
         normalized = _validate_and_normalize_batch(
             unit_vectors.tolist(),
             expected_count=len(texts),
@@ -537,6 +639,41 @@ class LocalOnnxEmbeddingProvider:
                 dimensions=self._dimensions,
             )
         return normalized
+
+
+_ONNX_CACHE: dict[tuple[Any, ...], LocalOnnxEmbeddingProvider] = {}
+_ONNX_CACHE_LOCK = threading.Lock()
+
+
+def _cached_onnx_provider(
+    model_dir: str,
+    *,
+    model_name: str | None,
+    max_length: int | None,
+    batch_size: int,
+) -> LocalOnnxEmbeddingProvider:
+    """Load (and hash) the ONNX model once per process instead of on every request.
+
+    A relative directory is resolved against the project root, not the launch directory.
+    """
+    configured = Path(model_dir).expanduser()
+    model_dir = str(configured if configured.is_absolute() else PROJECT_ROOT / configured)
+    model_path = Path(model_dir) / "model.onnx"
+    try:
+        stat = model_path.stat()
+        file_key: tuple[Any, ...] = (stat.st_size, stat.st_mtime_ns)
+    except OSError:
+        file_key = (None, None)
+    key = (str(Path(model_dir).resolve()), model_name, max_length, batch_size, *file_key)
+    with _ONNX_CACHE_LOCK:
+        cached = _ONNX_CACHE.get(key)
+        if cached is None:
+            cached = LocalOnnxEmbeddingProvider(
+                model_dir, model_name=model_name, max_length=max_length, batch_size=batch_size
+            )
+            _ONNX_CACHE.clear()
+            _ONNX_CACHE[key] = cached
+        return cached
 
 
 def build_embedding_provider(app_settings: Settings = settings) -> EmbeddingProvider | None:
@@ -563,9 +700,11 @@ def build_embedding_provider(app_settings: Settings = settings) -> EmbeddingProv
             raise EmbeddingUnavailableError(
                 "ONNX_EMBEDDING_MODEL_DIR must be set when EMBEDDING_PROVIDER='onnx_local'."
             )
-        return LocalOnnxEmbeddingProvider(
+        return _cached_onnx_provider(
             app_settings.onnx_embedding_model_dir,
             model_name=app_settings.embedding_model,
+            max_length=app_settings.onnx_embedding_max_length,
+            batch_size=app_settings.embedding_batch_size,
         )
     raise EmbeddingUnavailableError(
         f"Unsupported EMBEDDING_PROVIDER='{app_settings.embedding_provider}'. "

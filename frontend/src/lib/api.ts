@@ -12,6 +12,7 @@ import type {
   InvestigationDetail,
   InvestigationList,
   InvestigationReport,
+  LLMModelList,
   LoginResponse,
   Overview,
   ReviewStatus,
@@ -136,6 +137,7 @@ export const api = {
     request<UserResponse>(`/users/${encodeURIComponent(id)}`, { method: "PATCH", body: payload }),
 
   systemStatus: (signal?: AbortSignal) => request<SystemStatus>("/system/status", { signal }),
+  llmModels: (signal?: AbortSignal) => request<LLMModelList>("/system/llm/models", { signal }),
   overview: (signal?: AbortSignal) => request<Overview>("/system/overview", { signal }),
 
   supportedFormats: (signal?: AbortSignal) => request<SupportedFormat[]>("/documents/formats", { signal }),

@@ -4,13 +4,16 @@ from __future__ import annotations
 
 from datetime import datetime, timezone
 
-from fastapi import APIRouter, Depends
-from sqlalchemy import select, text
+from fastapi import APIRouter, Depends, HTTPException, status
+from sqlalchemy import func, select, text
 from sqlalchemy.orm import Session
 
-from app.api.deps import get_current_principal
+from app.api.deps import get_current_principal, require_admin
+from app.api.llm_errors import llm_http_exception
 from app.core.config import settings
+from app.db.models.chunk import DocumentChunk
 from app.db.models.document import Document, DocumentStatus
+from app.db.models.embedding import ChunkEmbedding
 from app.db.models.investigation import (
     FINDING_SEVERITIES,
     Investigation,
@@ -18,7 +21,10 @@ from app.db.models.investigation import (
 )
 from app.db.session import get_db
 from app.schemas.system import (
+    EmbeddingCoverage,
     FormatInfo,
+    LLMModelListResponse,
+    LLMModelOption,
     OverviewResponse,
     ProviderStatus,
     RecentFinding,
@@ -29,7 +35,8 @@ from app.services.access import Principal, accessible_documents_clause
 from app.services.document_formats import SUPPORTED_UPLOAD_FORMATS
 from app.services.embeddings import build_embedding_provider
 from app.services.investigations import list_investigations, visible_investigations_clause
-from app.services.llm import _is_loopback_url, build_llm_provider
+from app.services.llm import LLMError, _is_loopback_url, build_llm_provider
+from app.services.llm_anthropic import build_anthropic_provider
 
 router = APIRouter(prefix="/system", tags=["system"])
 
@@ -44,11 +51,12 @@ def _llm_status() -> ProviderStatus:
         return ProviderStatus(configured=False, provider=mode, model=settings.llm_model, error=str(exc))
     if provider is None:
         return ProviderStatus(configured=False, provider="none")
+    base_url = settings.anthropic_base_url if mode == "anthropic" else settings.llm_base_url
     return ProviderStatus(
         configured=True,
         provider=provider.identity.provider,
         model=provider.identity.model_name,
-        endpoint_scope="local" if _is_loopback_url(settings.llm_base_url) else "remote",
+        endpoint_scope="local" if _is_loopback_url(base_url) else "remote",
     )
 
 
@@ -75,6 +83,103 @@ def _embedding_status() -> ProviderStatus:
     )
 
 
+def _embedding_coverage(database: Session, principal: Principal) -> EmbeddingCoverage | None:
+    """Count searchable documents/chunks that have usable stored vectors for the configured model."""
+    try:
+        provider = build_embedding_provider(settings)
+    except Exception:  # noqa: BLE001 - already reported by _embedding_status
+        return None
+    if provider is None:
+        return None
+    identity = provider.identity
+    try:
+        documents = database.scalars(
+            select(Document).where(
+                accessible_documents_clause(principal),
+                Document.status == DocumentStatus.PROCESSED,
+                Document.provenance_version.is_not(None),
+            )
+        ).all()
+        chunk_counts = dict(
+            database.execute(
+                select(DocumentChunk.document_id, func.count(DocumentChunk.id)).group_by(
+                    DocumentChunk.document_id
+                )
+            ).all()
+        )
+        vector_counts = {
+            (document_id, signature): count
+            for document_id, signature, count in database.execute(
+                select(
+                    ChunkEmbedding.document_id,
+                    ChunkEmbedding.processing_signature,
+                    func.count(ChunkEmbedding.id),
+                )
+                .where(
+                    ChunkEmbedding.provider == identity.provider,
+                    ChunkEmbedding.model_name == identity.model_name,
+                    ChunkEmbedding.model_version == identity.model_version,
+                )
+                .group_by(ChunkEmbedding.document_id, ChunkEmbedding.processing_signature)
+            ).all()
+        }
+    finally:
+        database.rollback()
+
+    searchable = embedded = chunks_total = chunks_embedded = 0
+    for document in documents:
+        total = chunk_counts.get(document.id, 0)
+        if total == 0:
+            continue
+        stored = vector_counts.get((document.id, document.processing_signature()), 0)
+        searchable += 1
+        chunks_total += total
+        chunks_embedded += min(stored, total)
+        if stored >= total:
+            embedded += 1
+    return EmbeddingCoverage(
+        searchable_documents=searchable,
+        embedded_documents=embedded,
+        chunks_total=chunks_total,
+        chunks_embedded=chunks_embedded,
+    )
+
+
+@router.get("/llm/models", response_model=LLMModelListResponse)
+def list_llm_models(_: Principal = Depends(require_admin)) -> LLMModelListResponse:
+    """Models the configured Anthropic key can use. Metadata only: no inference, no documents."""
+    mode = (settings.llm_provider or "none").strip().lower()
+    if mode != "anthropic":
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Model listing is only available when LLM_PROVIDER='anthropic'.",
+        )
+    try:
+        provider = build_anthropic_provider(settings, require_model=False)
+        models = provider.list_models()
+    except LLMError as exc:
+        raise llm_http_exception(exc) from None
+    configured = (settings.llm_model or "").strip() or None
+    ids = {model.id for model in models}
+    return LLMModelListResponse(
+        provider="anthropic",
+        configured_model=configured,
+        configured_model_available=None if configured is None else configured in ids,
+        models=[
+            LLMModelOption(
+                id=model.id,
+                display_name=model.display_name,
+                lifecycle=model.lifecycle,
+                max_input_tokens=model.max_input_tokens,
+                max_output_tokens=model.max_output_tokens,
+                structured_outputs=model.structured_outputs,
+                selected=model.id == configured,
+            )
+            for model in models
+        ],
+    )
+
+
 @router.get("/status", response_model=SystemStatusResponse)
 def system_status(
     database: Session = Depends(get_db),
@@ -90,6 +195,7 @@ def system_status(
     finally:
         database.rollback()
     embeddings = _embedding_status()
+    coverage = _embedding_coverage(database, principal) if embeddings.configured else None
     return SystemStatusResponse(
         app_name=settings.app_name,
         app_version=settings.app_version,
@@ -98,7 +204,9 @@ def system_status(
         authentication="bearer_session",
         llm=_llm_status(),
         embeddings=embeddings,
-        retrieval_mode="hybrid" if embeddings.configured else "lexical_only",
+        # Hybrid only when vectors for the configured model are actually stored and usable.
+        retrieval_mode="hybrid" if coverage is not None and coverage.embedded_documents > 0 else "lexical_only",
+        embedding_coverage=coverage,
         supported_formats=[
             FormatInfo(extension=f".{item.extension}", label=item.label) for item in SUPPORTED_UPLOAD_FORMATS
         ],

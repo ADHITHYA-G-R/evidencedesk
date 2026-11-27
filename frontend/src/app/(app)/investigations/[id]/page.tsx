@@ -20,7 +20,15 @@ import {
   STATUS_LABELS,
 } from "@/lib/format";
 import { useSystemStatus } from "@/lib/system-status";
-import type { Availability, DocumentStatus, EvidenceSnapshot, Finding, InvestigationDetail, InvestigationEntry } from "@/lib/types";
+import type {
+  Availability,
+  DocumentStatus,
+  EvidenceSnapshot,
+  Finding,
+  InvestigationDetail,
+  InvestigationEntry,
+  ProviderUsage,
+} from "@/lib/types";
 import { useResource } from "@/lib/use-resource";
 
 // Scope entries carry the document's processing status, or one of these when it is gone or hidden.
@@ -28,6 +36,19 @@ const UNAVAILABLE = new Set(["document_deleted", "access_restricted"]);
 
 type Selection = { kind: "entry"; id: string } | { kind: "finding"; id: string } | null;
 type Busy = { kind: "question" | "analysis"; text: string } | null;
+
+function providerErrorTitle(status: number | undefined): string {
+  if (status === 429) return "Model rate limit reached";
+  if (status === 504) return "Model request timed out";
+  if (status === 503) return "Model provider unavailable";
+  return "Model provider error";
+}
+
+function usageLabel(usage: ProviderUsage | undefined): string | null {
+  if (!usage || (usage.input_tokens == null && usage.output_tokens == null)) return null;
+  const parts = [`${(usage.input_tokens ?? 0).toLocaleString()} in`, `${(usage.output_tokens ?? 0).toLocaleString()} out tokens`];
+  return parts.join(" / ");
+}
 
 function AnswerText({ text, onCite }: { text: string; onCite: (label: string) => void }) {
   const parts = text.split(/(\[E\d+\])/g);
@@ -93,6 +114,7 @@ function EntryView({
           </span>
           {entry.llm_model ? <span>Model {entry.llm_model}</span> : null}
           <span>{entry.retrieval_mode === "hybrid" ? "Hybrid retrieval" : "Lexical retrieval"}</span>
+          {usageLabel(coverage.provider_usage) ? <span>{usageLabel(coverage.provider_usage)}</span> : null}
         </div>
         <p className="mt-2 text-xs text-muted">{coverage.statement}</p>
         {uncovered ? (
@@ -148,6 +170,7 @@ function EntryView({
         <p className="mt-3 text-xs text-muted">
           {entry.citations.length} citation(s)
           {entry.llm_model ? ` · ${entry.llm_model}` : ""} · {entry.retrieval_mode === "hybrid" ? "hybrid retrieval" : "lexical retrieval"}
+          {usageLabel(entry.coverage.provider_usage) ? ` · ${usageLabel(entry.coverage.provider_usage)}` : ""}
         </p>
       </article>
     </div>
@@ -237,7 +260,7 @@ function Workspace() {
   const [focus, setFocus] = useState("");
   const [showAnalyze, setShowAnalyze] = useState(false);
   const [busy, setBusy] = useState<Busy>(null);
-  const [error, setError] = useState<{ message: string; provider: boolean } | null>(null);
+  const [error, setError] = useState<{ message: string; provider: boolean; status?: number } | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
   const [editingScope, setEditingScope] = useState(false);
   const [scopeDraft, setScopeDraft] = useState<Set<string>>(new Set());
@@ -300,7 +323,12 @@ function Workspace() {
       if (isAbort(err)) {
         setNotice("Stopped waiting for the server. If the request had already reached the model it may still complete; refresh to check.");
       } else {
-        setError({ message: errorMessage(err), provider: err instanceof ApiError && (err.status === 503 || err.status === 502) });
+        const status = err instanceof ApiError ? err.status : undefined;
+        setError({
+          message: errorMessage(err),
+          provider: status !== undefined && [429, 502, 503, 504].includes(status),
+          status,
+        });
       }
     } finally {
       controllerRef.current = null;
@@ -540,7 +568,7 @@ function Workspace() {
         <div className="border-t border-line bg-surface px-6 py-4">
           <div className="mx-auto max-w-3xl space-y-3">
             {error ? (
-              <Notice tone="error" title={error.provider ? "Model provider unavailable" : undefined} onDismiss={() => setError(null)}>
+              <Notice tone="error" title={error.provider ? providerErrorTitle(error.status) : undefined} onDismiss={() => setError(null)}>
                 {error.message}
               </Notice>
             ) : null}

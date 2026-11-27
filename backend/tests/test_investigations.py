@@ -53,7 +53,7 @@ class StubProvider:
     def identity(self) -> LLMModelIdentity:
         return LLMModelIdentity(provider="test_stub", model_name="scripted")
 
-    def complete_json(self, system_prompt: str, user_prompt: str, *, max_output_tokens=None) -> str:  # noqa: ANN001
+    def complete_json(self, system_prompt: str, user_prompt: str, *, max_output_tokens=None, json_schema=None) -> str:  # noqa: ANN001
         self.system_prompts.append(system_prompt)
         self.user_prompts.append(user_prompt)
         evidence = {m.group(2): (m.group(1), m.group(3)) for m in _EVIDENCE_RE.finditer(user_prompt)}

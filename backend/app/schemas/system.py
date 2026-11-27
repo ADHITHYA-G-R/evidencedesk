@@ -18,6 +18,32 @@ class FormatInfo(BaseModel):
     label: str
 
 
+class EmbeddingCoverage(BaseModel):
+    """How much of the searchable corpus has stored vectors for the configured model."""
+
+    searchable_documents: int
+    embedded_documents: int
+    chunks_total: int
+    chunks_embedded: int
+
+
+class LLMModelOption(BaseModel):
+    id: str
+    display_name: str | None = None
+    lifecycle: str | None = None
+    max_input_tokens: int | None = None
+    max_output_tokens: int | None = None
+    structured_outputs: bool | None = None
+    selected: bool = False
+
+
+class LLMModelListResponse(BaseModel):
+    provider: str
+    configured_model: str | None = None
+    configured_model_available: bool | None = None
+    models: list[LLMModelOption]
+
+
 class SystemStatusResponse(BaseModel):
     app_name: str
     app_version: str
@@ -27,6 +53,7 @@ class SystemStatusResponse(BaseModel):
     llm: ProviderStatus
     embeddings: ProviderStatus
     retrieval_mode: str
+    embedding_coverage: EmbeddingCoverage | None = None
     supported_formats: list[FormatInfo]
     max_upload_bytes: int
     investigation_limits: dict[str, int]

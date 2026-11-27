@@ -38,7 +38,7 @@ frontend/                        # Next.js 16 App Router client (TypeScript, Tai
 - **Backend:** Python 3.14, FastAPI, Uvicorn, SQLAlchemy 2, Alembic
 - **Extraction & Chunking:** PyMuPDF, standard-library OOXML/CSV parsing (`zipfile`, `xml`, `csv`), `tiktoken`, `regex`
 - **Storage & Retrieval:** SQLite (WAL, FTS5 `porter unicode61`), `numpy`, optional `onnxruntime`
-- **Model Providers (optional):** OpenAI-compatible HTTP endpoints via `httpx`
+- **Model Providers (optional):** Anthropic Claude (native Messages API) and OpenAI-compatible HTTP endpoints, both via `httpx`; local ONNX embeddings
 - **Frontend:** Node.js ≥ 22.11, Next.js 16.4.6, React 19.3.1, Tailwind CSS 4.3.3, lucide-react
 
 ## Supported Formats
@@ -91,18 +91,29 @@ Process environment variables take precedence over `.env`, which takes precedenc
 | `EVIDENCEDESK_DATABASE_URL` | *(required for Alembic)* | SQLite database URL (`sqlite:///../data/evidencedesk.db`) |
 | `EVIDENCEDESK_UPLOAD_DIR` | `<project>/data/uploads` | Directory for stored uploads |
 | `MAX_UPLOAD_BYTES` | `10485760` | Per-file upload limit |
-| `EMBEDDING_PROVIDER` | `none` | `none`, `openai_compatible`, or `onnx_local` |
+| `EMBEDDING_PROVIDER` | `none` | `none`, `openai_compatible`, or `onnx_local`. Claude is not an embedding provider |
 | `EMBEDDING_BASE_URL` | `https://api.openai.com/v1` | OpenAI-compatible `/embeddings` base URL |
 | `EVIDENCEDESK_EMBEDDING_API_KEY` | `None` | API key for remote embedding endpoints (`SecretStr`) |
 | `EMBEDDING_MODEL` | `None` | Embedding model identifier |
 | `EMBEDDING_MODEL_VERSION` | `1` | Version tag isolating persisted vectors |
 | `EMBEDDING_DIMENSIONS` | `None` | Optional fixed expected embedding dimension |
-| `ONNX_EMBEDDING_MODEL_DIR` | `None` | Local folder containing `model.onnx` + `vocab.txt` when `onnx_local` |
-| `LLM_PROVIDER` | `none` | `none` or `openai_compatible` |
-| `LLM_BASE_URL` | `https://api.openai.com/v1` | OpenAI-compatible `/chat/completions` base URL |
-| `EVIDENCEDESK_LLM_API_KEY` | `None` | API key for remote LLM endpoints (`SecretStr`) |
-| `LLM_MODEL` | `None` | Chat/completion model identifier |
-| `LLM_TEMPERATURE` | `0.0` | Sampling temperature |
+| `ONNX_EMBEDDING_MODEL_DIR` | `None` | Local folder containing `model.onnx` + `vocab.txt` (+ pooling config) when `onnx_local`. Relative paths resolve against the project root |
+| `ONNX_EMBEDDING_MAX_LENGTH` | model default | Optional token limit; capped by the model's own limit |
+| `LLM_PROVIDER` | `none` | `none`, `anthropic`, or `openai_compatible` |
+| `EVIDENCEDESK_LLM_API_KEY` | `None` | API key for the chosen provider (`SecretStr`; backend only, never returned by any endpoint) |
+| `LLM_MODEL` | `None` | Model identifier. For `anthropic` there is deliberately no default; choose one from `list-models` |
+| `LLM_BASE_URL` | `https://api.openai.com/v1` | OpenAI-compatible `/chat/completions` base URL (ignored for `anthropic`) |
+| `ANTHROPIC_BASE_URL` | `https://api.anthropic.com` | Must be `https`, except for a loopback address |
+| `ANTHROPIC_API_VERSION` | `2026-10-21` | Sent as the `anthropic-version` header |
+| `ANTHROPIC_WORKSPACE_ID` | `None` | Sent as `anthropic-workspace-id`; only for keys not tied to one workspace |
+| `ANTHROPIC_EFFORT` | `None` | `low`, `medium`, `high`, `xhigh` or `max`; unset uses the model default |
+| `ANTHROPIC_THINKING` | `None` | Optional thinking mode: `adaptive`, `between_tools` or `disabled`. Some models reject `disabled`, so leave unset unless needed |
+| `ANTHROPIC_THINKING_HEADROOM_TOKENS` | `8000` | Extra output tokens permitted for thinking (they count toward `max_tokens`) |
+| `ANTHROPIC_STRUCTURED_OUTPUTS` | `true` | Use native JSON-schema structured outputs |
+| `LLM_TIMEOUT_SECONDS` | `60` | Per-request timeout. Read timeouts are never retried, to avoid paying twice |
+| `LLM_MAX_RETRIES` | `2` | Retries for connection errors and 429/500/503/529 only |
+| `LLM_RETRY_MAX_WAIT_SECONDS` | `20` | Longer `retry-after` values are not waited out; they are returned to the caller |
+| `LLM_TEMPERATURE` | `0.0` | Used by `openai_compatible` only. The Anthropic provider sends no sampling parameters |
 | `LLM_MAX_OUTPUT_TOKENS` | `1000` | Max completion tokens for question answering |
 | `LLM_MAX_CONTEXT_CHUNKS` | `8` | Upper bound on evidence chunks sent per question |
 | `AUTH_SESSION_HOURS` | `12` | Bearer session lifetime |
@@ -115,6 +126,66 @@ Process environment variables take precedence over `.env`, which takes precedenc
 | `CORS_ALLOW_ORIGINS` | `["http://localhost:3000","http://127.0.0.1:3000"]` | JSON list of allowed frontend origins |
 
 When `EMBEDDING_PROVIDER=none`, retrieval runs explicitly in lexical-only BM25 mode and the UI says so. When `LLM_PROVIDER=none`, questions and analysis return HTTP `503`; nothing is fabricated.
+
+## Using Claude
+
+EvidenceDesk calls the Anthropic Messages API (`POST /v1/messages`) from the backend. The browser never sees the key and no endpoint returns it.
+
+1. Copy `.env.example` to `.env` in the project root (it is gitignored) and set `EVIDENCEDESK_LLM_API_KEY=` in that file yourself. Do not paste the key into chat, code, the frontend, or reports.
+2. List the models your key can actually use. This calls the free Models API and costs nothing:
+
+   ```powershell
+   cd backend
+   ..\venv\Scripts\python.exe -m app.cli list-models
+   ```
+
+3. Set `LLM_MODEL` to an ID from that list. Anthropic's documentation recommends Claude Sonnet 5.5 (`claude-sonnet-5-5`) as the Sonnet to start with, but that has not been confirmed against any specific account, which is why there is no built-in default. Administrators can also check access from **Settings & status**.
+4. Start the backend. **Settings & status** should show provider `anthropic` with the key reported only as configured or not.
+
+Notes:
+
+- Answers and analyses use native structured outputs. A refusal, a truncated response (`max_tokens`) or malformed output is reported as an error; the application never turns it into a finding.
+- Provider failures are reported with a specific message. HTTP status to the client: `429` rate limit (with `Retry-After`), `503` provider unavailable, overloaded or model not found, `504` timeout, and `502` for rejected credentials, missing permission, billing or spend limits, refusals, truncated or malformed output. A provider credential error is never reported as a failed EvidenceDesk login (`401`).
+- Usage (token counts only) is stored with each answer and analysis. Prompts and document text are never logged.
+- Only passages the signed-in user is authorized to read are sent to the provider. Sending them still transmits that text to Anthropic; see the security notice below.
+
+## Local Embeddings (Optional)
+
+Without embeddings, search is lexical BM25 only, and the UI says so. Hybrid is reported only when at least one searchable document has stored vectors for the configured model.
+
+Two lightweight models are supported. Both use the BERT WordPiece vocabulary that EvidenceDesk's tokenizer implements and produce 384-dimension vectors; the download script pins an exact revision and verifies a SHA-256 checksum.
+
+| Model | Licence | Disk | Pooling | Max tokens |
+|---|---|---|---|---|
+| `bge-small-en-v1.5` (recommended) | MIT | about 130 MB | CLS | 512 |
+| `all-MiniLM-L6-v2` (lighter) | Apache-2.0 | about 90 MB | mean | 256 |
+
+Both run on CPU through `onnxruntime`; no GPU is required. Multilingual models are not offered because they use a SentencePiece tokenizer or an extra projection layer that this provider does not implement.
+
+```powershell
+.\scripts\download_embedding_model.ps1 -Model bge-small-en-v1.5
+# then, in .env:
+#   EMBEDDING_PROVIDER=onnx_local
+#   ONNX_EMBEDDING_MODEL_DIR=models/bge-small-en-v1.5
+#   EMBEDDING_MODEL=bge-small-en-v1.5
+cd backend
+..\venv\Scripts\python.exe -m app.cli embed-missing   # embeds documents processed before embeddings were enabled
+```
+
+New uploads are embedded during processing. Vectors are stored with the model identity (checksum, pooling, length), so changing the model never mixes vectors; run `embed-missing --force` to re-embed. Back up `data/evidencedesk.db` before running it on an existing database.
+
+## Evaluating Answer Quality
+
+The automated tests use **mock transports and a scripted stub model**. They prove request formatting, parsing, error mapping, verification and scoring; they say nothing about how Claude performs. Real quality is measured only by the live evaluation, which uses the five synthetic PDFs in `sample_documents/` and the questions in `sample_documents/gold_question_set.json` in a temporary database (your database and uploads are never touched).
+
+```powershell
+cd backend
+..\venv\Scripts\python.exe -m evaluation.run_live_eval --retrieval-only   # free: no model calls
+..\venv\Scripts\python.exe -m evaluation.run_live_eval --plan             # prints the planned request count and token upper bounds
+..\venv\Scripts\python.exe -m evaluation.run_live_eval --confirm-paid-requests
+```
+
+Only the last command sends anything to the provider (the synthetic passages and prompts, up to 19 requests, plus retries for transient failures). Without `--confirm-paid-requests` it refuses to run. The report in `evaluation_results/<UTC time>/` (gitignored) measures separately: retrieval success, automated factual checks, citation validity, unsupported claims, appropriate refusal, false refusals, and four cross-document scenarios (contradictory policies, proposed versus approved, contractual exceptions, missing authorization). The automated factual check is a phrase check; every answer is flagged for manual review.
 
 ## Run the Backend
 
