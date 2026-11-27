@@ -1,0 +1,342 @@
+// Mirrors the FastAPI response/request schemas in backend/app/schemas/.
+
+export type DocumentStatus = "uploaded" | "processing" | "processed" | "failed";
+export type AccessLevel = "organization" | "department" | "restricted";
+export type Role = "admin" | "analyst";
+
+export interface UserResponse {
+  id: string;
+  username: string;
+  display_name: string | null;
+  role: Role;
+  department: string | null;
+  is_active: boolean;
+  created_at: string | null;
+  last_login_at: string | null;
+}
+
+export interface LoginResponse {
+  access_token: string;
+  token_type: "bearer";
+  expires_at: string;
+  user: UserResponse;
+}
+
+export interface CurrentUser {
+  id: string | null;
+  username: string;
+  display_name: string | null;
+  role: Role;
+  department: string | null;
+}
+
+export interface CreateUserRequest {
+  username: string;
+  password: string;
+  role: Role;
+  department?: string | null;
+  display_name?: string | null;
+}
+
+export interface UpdateUserRequest {
+  role?: Role;
+  department?: string | null;
+  display_name?: string | null;
+  is_active?: boolean;
+  password?: string;
+}
+
+export interface DocumentSummary {
+  id: string;
+  filename: string;
+  sha256: string;
+  file_size_bytes: number;
+  total_pages: number | null;
+  total_blocks: number | null;
+  status: DocumentStatus;
+  provenance_status: string;
+  requires_reprocessing: boolean;
+  document_format: string | null;
+  mime_type: string | null;
+  extractor_name: string | null;
+  extractor_version: string | null;
+  chunker_version: string | null;
+  provenance_version: string | null;
+  block_count: number;
+  chunk_count: number;
+  embedding_count: number;
+  processing_error: string | null;
+  access_level: AccessLevel;
+  department: string | null;
+  owner_user_id: string | null;
+  owner_username: string | null;
+  can_manage: boolean;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface DocumentListResponse {
+  total: number;
+  documents: DocumentSummary[];
+}
+
+export interface BatchUploadResponse {
+  uploaded: DocumentSummary[];
+  failed: { filename: string; detail: string }[];
+}
+
+export interface SupportedFormat {
+  extension: string;
+  label: string;
+  mime_type: string;
+}
+
+export interface DocumentProcessResponse {
+  document_id: string;
+  filename: string;
+  status: DocumentStatus;
+  total_pages: number | null;
+  total_blocks: number;
+  chunk_count: number;
+  document_format: string | null;
+  extractor_name: string | null;
+  extractor_version: string | null;
+  embedding_status: string;
+  embedded_chunk_count: number;
+  embedding_error: string | null;
+  updated_at: string;
+}
+
+export type Locator = Record<string, unknown>;
+export type Section = { heading_path?: string[] } & Record<string, unknown>;
+
+export interface EvidenceBlock {
+  block_id: string;
+  block_index: number;
+  unit: string;
+  locator_schema_version: number;
+  locator: Locator;
+  section: Section | null;
+  content_type: string;
+  location_label: string | null;
+  has_text: boolean;
+  text_sha256: string;
+  text: string;
+}
+
+export interface EvidenceChunk {
+  chunk_id: string;
+  chunk_index: number;
+  source_block_id: string | null;
+  block_index: number | null;
+  char_start: number | null;
+  char_end: number | null;
+  page_number: number | null;
+  locator: Locator | null;
+  location_label: string | null;
+  section: Section | null;
+  content_type: string | null;
+  token_count: number;
+  text: string;
+  provenance_verified: boolean;
+}
+
+export interface DocumentEvidence {
+  document_id: string;
+  filename: string;
+  status: DocumentStatus;
+  provenance_status: string;
+  requires_reprocessing: boolean;
+  document_format: string | null;
+  sha256: string | null;
+  blocks: EvidenceBlock[];
+  chunks: EvidenceChunk[];
+}
+
+export type Availability = "current" | "document_reprocessed" | "document_deleted" | "access_restricted";
+
+export interface EvidenceSnapshot {
+  id: string;
+  role: "citation" | "supporting" | "contradicting";
+  evidence_label: string;
+  availability: Availability;
+  redacted: boolean;
+  document_id: string;
+  document_filename: string | null;
+  document_sha256: string | null;
+  document_format: string | null;
+  processing_signature: string | null;
+  chunk_id: string | null;
+  block_index: number | null;
+  char_start: number | null;
+  char_end: number | null;
+  locator: Locator | null;
+  location_label: string | null;
+  section: Section | null;
+  content_type: string | null;
+  excerpt: string | null;
+  quote: string | null;
+  quote_status: string | null;
+  created_at: string;
+}
+
+export interface AnalysisCoverage {
+  exhaustive?: boolean;
+  statement?: string;
+  documents_in_scope?: number;
+  documents_with_analyzed_passages?: number;
+  documents_without_analyzed_passages?: string[];
+  passages_analyzed?: number;
+  queries?: { label: string; hits: number }[];
+  provider_requests?: number;
+  limits?: Record<string, number>;
+  retrieval_mode?: string | null;
+  model_coverage_notes?: string | null;
+  excluded_legacy_document_ids?: string[];
+}
+
+export interface InvestigationEntry {
+  id: string;
+  kind: "question" | "analysis";
+  question: string;
+  answer: string | null;
+  answer_status: string | null;
+  uncertainty: string[];
+  warnings: string[];
+  verification_passed: boolean;
+  verification: Record<string, unknown>;
+  coverage: AnalysisCoverage;
+  retrieval_mode: string | null;
+  llm_provider: string | null;
+  llm_model: string | null;
+  scope_document_ids: string[];
+  citations: EvidenceSnapshot[];
+  finding_ids: string[];
+  created_at: string;
+}
+
+export type FindingSeverity = "low" | "medium" | "high" | "critical";
+export type FindingStatus = "confirmed_contradiction" | "potential_risk" | "inference" | "evidence_gap";
+export type ReviewStatus = "open" | "acknowledged" | "dismissed";
+
+export interface Finding {
+  id: string;
+  investigation_id: string;
+  investigation_title: string | null;
+  entry_id: string;
+  title: string;
+  category: string;
+  severity: FindingSeverity;
+  finding_status: FindingStatus;
+  explanation: string;
+  uncertainty: string;
+  recommended_action: string;
+  verification_passed: boolean;
+  warnings: string[];
+  review_status: ReviewStatus;
+  review_note: string | null;
+  supporting_evidence: EvidenceSnapshot[];
+  contradicting_evidence: EvidenceSnapshot[];
+  created_at: string;
+  updated_at: string;
+}
+
+export interface ScopeDocument {
+  document_id: string;
+  filename: string | null;
+  availability: string;
+}
+
+export interface InvestigationSummary {
+  id: string;
+  title: string;
+  description: string | null;
+  created_by_user_id: string | null;
+  scope_document_ids: string[];
+  entry_count: number;
+  finding_count: number;
+  open_finding_count: number;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface InvestigationList {
+  total: number;
+  investigations: InvestigationSummary[];
+}
+
+export interface InvestigationDetail {
+  id: string;
+  title: string;
+  description: string | null;
+  created_by_user_id: string | null;
+  scope_documents: ScopeDocument[];
+  entries: InvestigationEntry[];
+  findings: Finding[];
+  created_at: string;
+  updated_at: string;
+}
+
+export interface FindingList {
+  total: number;
+  findings: Finding[];
+}
+
+export interface InvestigationReport {
+  generated_at: string;
+  generated_by: string;
+  investigation: InvestigationDetail;
+  finding_counts_by_severity: Record<string, number>;
+  finding_counts_by_status: Record<string, number>;
+  disclaimers: string[];
+}
+
+export interface ProviderStatus {
+  configured: boolean;
+  provider: string;
+  model: string | null;
+  endpoint_scope: "local" | "remote" | null;
+  error: string | null;
+}
+
+export interface SystemStatus {
+  app_name: string;
+  app_version: string;
+  database_ok: boolean;
+  schema_revision: string | null;
+  authentication: string;
+  llm: ProviderStatus;
+  embeddings: ProviderStatus;
+  retrieval_mode: "hybrid" | "lexical_only" | string;
+  supported_formats: { extension: string; label: string }[];
+  max_upload_bytes: number;
+  investigation_limits: Record<string, number>;
+  server_time: string;
+}
+
+export interface Overview {
+  documents_total: number;
+  documents_by_status: Record<string, number>;
+  documents_by_format: Record<string, number>;
+  documents_requiring_reprocessing: number;
+  investigations_total: number;
+  findings_total: number;
+  open_findings_by_severity: Record<string, number>;
+  recent_investigations: {
+    id: string;
+    title: string;
+    updated_at: string;
+    finding_count: number;
+    open_finding_count: number;
+  }[];
+  recent_findings: {
+    id: string;
+    investigation_id: string;
+    investigation_title: string;
+    title: string;
+    severity: FindingSeverity;
+    finding_status: FindingStatus;
+    review_status: ReviewStatus;
+    created_at: string;
+  }[];
+}

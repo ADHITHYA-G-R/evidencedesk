@@ -1,0 +1,90 @@
+@import "tailwindcss";
+
+@theme {
+  --font-sans: "Helvetica Neue", "Inter", "Segoe UI", Arial, ui-sans-serif, system-ui, sans-serif;
+  --font-mono: "SF Mono", "Cascadia Mono", Consolas, ui-monospace, monospace;
+
+  --color-paper: #f6f6f4;
+  --color-surface: #ffffff;
+  --color-ink: #1c1c1e;
+  --color-ink-soft: #3a3a3e;
+  --color-muted: #66666b;
+  --color-faint: #8e8e93;
+  --color-line: #e4e4e0;
+  --color-line-strong: #d2d2cc;
+  --color-rail: #18181b;
+  --color-rail-line: #2a2a2e;
+  --color-rail-text: #a1a1a6;
+  --color-accent: #2b4c7e;
+  --color-accent-strong: #1f3a63;
+  --color-accent-soft: #e9eef6;
+
+  --color-critical: #8a1c1c;
+  --color-critical-soft: #f8e9e9;
+  --color-high: #9a3b12;
+  --color-high-soft: #fbefe6;
+  --color-medium: #7d5f0a;
+  --color-medium-soft: #f8f2de;
+  --color-low: #39594a;
+  --color-low-soft: #e9f1ec;
+  --color-ok: #2f6b45;
+  --color-ok-soft: #e8f2eb;
+  --color-danger: #a12a2a;
+  --color-danger-soft: #f9eaea;
+  --color-mark: #f4e4a6;
+}
+
+html,
+body {
+  background: var(--color-paper);
+  color: var(--color-ink);
+  font-family: var(--font-sans);
+  -webkit-font-smoothing: antialiased;
+  text-rendering: optimizeLegibility;
+}
+
+:focus-visible {
+  outline: 2px solid var(--color-accent);
+  outline-offset: 2px;
+}
+
+.tabular {
+  font-variant-numeric: tabular-nums;
+}
+
+.evidence-text {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  font-family: var(--font-mono);
+  font-size: 0.8125rem;
+  line-height: 1.6;
+}
+
+mark.evidence-mark {
+  background: var(--color-mark);
+  color: inherit;
+  border-bottom: 1px solid #c9a52c;
+  padding: 0 1px;
+}
+
+@media print {
+  .no-print {
+    display: none !important;
+  }
+  html,
+  body {
+    background: #fff;
+  }
+  .print-plain {
+    border: none !important;
+    box-shadow: none !important;
+    padding: 0 !important;
+  }
+  .print-break-avoid {
+    break-inside: avoid;
+  }
+  a {
+    color: inherit;
+    text-decoration: none;
+  }
+}

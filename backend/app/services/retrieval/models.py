@@ -1,0 +1,53 @@
+"""Immutable data structures returned by the retrieval subsystem."""
+
+from __future__ import annotations
+
+from dataclasses import dataclass
+from enum import Enum
+
+from app.services.extraction import BlockContentType, SectionInfo, SourceLocator
+
+
+class RetrievalMode(str, Enum):
+    """Explicit retrieval mode actually executed for a query."""
+
+    HYBRID = "hybrid"
+    LEXICAL_ONLY = "lexical_only"
+
+
+@dataclass(frozen=True, slots=True)
+class RetrievedEvidence:
+    """One ranked evidence chunk with deserialized source provenance."""
+
+    chunk_id: str
+    document_id: str
+    filename: str
+    chunk_index: int
+    block_index: int
+    char_start: int
+    char_end: int
+    text: str
+    token_count: int
+    locator: SourceLocator
+    section: SectionInfo | None
+    content_type: BlockContentType
+    retrieval_channels: tuple[str, ...]
+    lexical_rank: int | None
+    lexical_score: float | None
+    semantic_rank: int | None
+    semantic_score: float | None
+    rrf_score: float
+
+
+@dataclass(frozen=True, slots=True)
+class RetrievalResult:
+    """Full output of a scoped retrieval query."""
+
+    query: str
+    mode: RetrievalMode
+    scoped_document_ids: tuple[str, ...]
+    excluded_legacy_document_ids: tuple[str, ...]
+    evidences: tuple[RetrievedEvidence, ...]
+    warnings: tuple[str, ...]
+    embedding_provider: str | None = None
+    embedding_model: str | None = None

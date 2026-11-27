@@ -1,7 +1,8 @@
-"""Synchronous document extraction and chunk persistence."""
+"""Synchronous universal document extraction, chunking, indexing and persistence."""
 
 from __future__ import annotations
 
+import hashlib
 import logging
 import threading
 import uuid
@@ -12,23 +13,43 @@ from sqlalchemy import and_, delete, or_, update
 from sqlalchemy.orm import Session
 
 from app.core.config import settings
+from app.db.models.block import DocumentBlock
 from app.db.models.chunk import DocumentChunk
 from app.db.models.document import Document, DocumentStatus
+from app.db.models.embedding import ChunkEmbedding
 from app.db.session import SessionLocal
-from app.services.pdf_extraction import (
-    InvalidPdfError,
-    PasswordProtectedPdfError,
-    extract_text_from_pdf,
+from app.services.chunking import (
+    ChunkedDocument,
+    ChunkingConfig,
+    ChunkingError,
+    OversizedGraphemeError,
+    chunk_document,
 )
+from app.services.embeddings import EmbeddingError, EmbeddingProvider, build_embedding_provider
+from app.services.extraction import (
+    DocumentExtractionError,
+    DocumentFormat,
+    InvalidDocumentError,
+    LOCATOR_SCHEMA_VERSION,
+    NormalizedDocument,
+    PasswordProtectedDocumentError,
+    PdfPageLocator,
+    create_default_registry,
+    serialize_section,
+    serialize_versioned_locator,
+)
+from app.services.pdf_extraction import InvalidPdfError, PasswordProtectedPdfError
+from app.services.retrieval.semantic import prepare_chunk_embeddings
 from app.services.storage import (
     StoredFileMissingError,
     StoredFilePathError,
     read_stored_file,
 )
-from app.services.text_chunking import chunk_pages
-from app.services.tokenization import get_default_tokenizer
+from app.services.tokenization import Tokenizer, get_default_tokenizer
 
 logger = logging.getLogger(__name__)
+
+PERSISTENT_PROVENANCE_VERSION = "1"
 
 
 class DocumentProcessingError(Exception):
@@ -48,7 +69,7 @@ class DocumentOwnershipLostError(DocumentProcessingError):
 
 
 class DocumentStoredFileError(DocumentProcessingError):
-    """Raised when the document's stored PDF cannot be read."""
+    """Raised when the document's stored file cannot be read."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -59,10 +80,19 @@ class DocumentProcessResult:
     filename: str
     status: DocumentStatus
     total_pages: int | None
+    total_blocks: int
     chunk_count: int
     tokenizer_encoding: str
     chunk_max_tokens: int
     chunk_overlap_tokens: int
+    document_format: str
+    extractor_name: str
+    extractor_version: str
+    chunker_version: str
+    provenance_version: str
+    embedding_status: str
+    embedded_chunk_count: int
+    embedding_error: str | None
     updated_at: object
 
 
@@ -72,26 +102,63 @@ def _utc_now() -> datetime:
 
 def _safe_error_message(exc: Exception) -> str:
     """Return a short client-safe failure message."""
-    if isinstance(exc, PasswordProtectedPdfError):
-        return "Password-protected PDFs are not supported."
-    if isinstance(exc, InvalidPdfError):
-        return "The stored file is not a valid PDF."
+    pdf_origin = isinstance(exc, (InvalidPdfError, PasswordProtectedPdfError)) or isinstance(
+        exc.__cause__, (InvalidPdfError, PasswordProtectedPdfError)
+    )
+    if isinstance(exc, (PasswordProtectedDocumentError, PasswordProtectedPdfError)):
+        if pdf_origin:
+            return "Password-protected PDFs are not supported."
+        return "Password-protected or encrypted documents are not supported."
+    if isinstance(exc, (InvalidDocumentError, InvalidPdfError)):
+        if pdf_origin:
+            return "The stored file is not a valid PDF."
+        # Extractor messages describe the problem and never contain document content.
+        return f"The stored file could not be read: {exc}"
     if isinstance(exc, (StoredFileMissingError, StoredFilePathError)):
         return "The stored PDF file is missing or inaccessible."
+    if isinstance(exc, OversizedGraphemeError):
+        return (
+            "Document contains an indivisible character sequence exceeding the "
+            "configured chunk token limit."
+        )
+    if isinstance(exc, (DocumentExtractionError, ChunkingError)):
+        return "Document extraction or chunking failed."
     return "Document processing failed."
 
 
 def _tx_b_after_delete_hook() -> None:
-    """Test seam invoked after chunk deletion inside Tx B, before inserts."""
+    """Test seam invoked after chunk/block deletion inside Tx B, before inserts."""
     return None
 
 
-def renew_processing_lease(document_id: str, attempt_id: str) -> bool:
-    """Extend the lease for ``attempt_id`` using a short independent transaction.
+def extract_document_bytes(
+    data: bytes,
+    document_format: DocumentFormat = DocumentFormat.PDF,
+) -> NormalizedDocument:
+    """Test-seam wrapper invoking the universal extraction registry."""
+    return create_default_registry().extract(document_format, data)
 
-    Returns True when this attempt still owns the document and the lease was
-    renewed. Commits immediately so no connection stays open during CPU work.
-    """
+
+def chunk_normalized_document(
+    document: NormalizedDocument,
+    *,
+    config: ChunkingConfig,
+    tokenizer: Tokenizer,
+) -> ChunkedDocument:
+    """Test-seam wrapper invoking the span-first universal chunking engine."""
+    return chunk_document(document, config=config, tokenizer=tokenizer)
+
+
+def _optional_embedding_provider() -> tuple[EmbeddingProvider | None, str | None]:
+    try:
+        provider = build_embedding_provider(settings)
+        return provider, None
+    except EmbeddingError as exc:
+        return None, str(exc)
+
+
+def renew_processing_lease(document_id: str, attempt_id: str) -> bool:
+    """Extend the lease for ``attempt_id`` using a short independent transaction."""
     database = SessionLocal()
     try:
         now = _utc_now()
@@ -243,8 +310,33 @@ def _claim_document(session: Session, document_id: str, attempt_id: str) -> None
     session.commit()
 
 
+def _page_number_from_locator(locator: object) -> int | None:
+    if isinstance(locator, PdfPageLocator):
+        return locator.page_number
+    return None
+
+
+def _compute_processing_signature(
+    *,
+    normalized: NormalizedDocument,
+    chunked: ChunkedDocument,
+    tokenizer_encoding: str,
+) -> str:
+    return "|".join(
+        [
+            normalized.extractor.name,
+            normalized.extractor.version,
+            chunked.chunker_version,
+            tokenizer_encoding,
+            str(chunked.chunking_config.max_tokens),
+            str(chunked.chunking_config.overlap_tokens),
+            PERSISTENT_PROVENANCE_VERSION,
+        ]
+    )
+
+
 def process_document(session: Session, document_id: str) -> DocumentProcessResult:
-    """Extract, chunk, and persist chunks for an uploaded document."""
+    """Extract, chunk, verify provenance, index and persist a document."""
     attempt_id = str(uuid.uuid4())
     _claim_document(session, document_id, attempt_id)
 
@@ -256,28 +348,111 @@ def process_document(session: Session, document_id: str) -> DocumentProcessResul
     chunk_max_tokens = settings.chunk_max_tokens
     chunk_overlap_tokens = settings.chunk_overlap_tokens
     storage_path = document.storage_path
-    filename = document.filename
+    stored_format = document.document_format
     # End the post-claim read transaction so BEGIN IMMEDIATE does not hold a
-    # reserved lock across PDF extraction / chunking (heartbeat needs writes).
+    # reserved lock across extraction, chunking and optional embedding calls.
     session.commit()
 
     heartbeat = _LeaseHeartbeat(document_id, attempt_id)
     heartbeat.start()
     try:
         try:
-            pdf_bytes = read_stored_file(storage_path)
+            file_bytes = read_stored_file(storage_path)
         except (StoredFileMissingError, StoredFilePathError) as exc:
             raise DocumentStoredFileError(str(exc)) from exc
 
-        extraction = extract_text_from_pdf(pdf_bytes)
+        # Rows uploaded before formats were recorded at upload time are PDFs.
+        try:
+            document_format = DocumentFormat(stored_format or DocumentFormat.PDF.value)
+        except ValueError as exc:
+            raise DocumentProcessingError(
+                f"Unsupported stored document format '{stored_format}'."
+            ) from exc
+        normalized = extract_document_bytes(file_bytes, document_format)
         tokenizer = get_default_tokenizer(tokenizer_encoding)
-        text_chunks = chunk_pages(
-            extraction.pages,
-            filename,
+        config = ChunkingConfig(
             max_tokens=chunk_max_tokens,
             overlap_tokens=chunk_overlap_tokens,
+        )
+        chunked = chunk_normalized_document(
+            normalized,
+            config=config,
             tokenizer=tokenizer,
         )
+
+        # Build ORM rows before Tx B so vector computation (if enabled) happens
+        # outside the database write lock.
+        block_rows: list[DocumentBlock] = []
+        block_id_by_index: dict[int, str] = {}
+        for block in normalized.blocks:
+            block_id = str(uuid.uuid4())
+            block_id_by_index[block.index] = block_id
+            block_rows.append(
+                DocumentBlock(
+                    id=block_id,
+                    document_id=document_id,
+                    block_index=block.index,
+                    unit=block.unit,
+                    locator_schema_version=LOCATOR_SCHEMA_VERSION,
+                    locator_kind=block.locator.kind,
+                    locator_json=serialize_versioned_locator(block.locator),
+                    section_json=serialize_section(block.section),
+                    content_type=block.content_type.value,
+                    has_text=block.has_text,
+                    text_sha256=hashlib.sha256(block.text.encode("utf-8")).hexdigest(),
+                    text=block.text,
+                )
+            )
+
+        chunk_rows: list[DocumentChunk] = []
+        for chunk in chunked.chunks:
+            chunk_rows.append(
+                DocumentChunk(
+                    id=str(uuid.uuid4()),
+                    document_id=document_id,
+                    source_block_id=block_id_by_index[chunk.block_index],
+                    chunk_index=chunk.chunk_index,
+                    page_number=_page_number_from_locator(chunk.locator),
+                    block_index=chunk.block_index,
+                    char_start=chunk.char_start,
+                    char_end=chunk.char_end,
+                    locator_schema_version=LOCATOR_SCHEMA_VERSION,
+                    locator_kind=chunk.locator.kind,
+                    locator_json=serialize_versioned_locator(chunk.locator),
+                    section_json=serialize_section(chunk.section),
+                    content_type=chunk.content_type.value,
+                    text=chunk.text,
+                    token_count=chunk.token_count,
+                )
+            )
+
+        signature = _compute_processing_signature(
+            normalized=normalized,
+            chunked=chunked,
+            tokenizer_encoding=tokenizer_encoding,
+        )
+        embedding_rows: list[ChunkEmbedding] = []
+        embedding_status = "unconfigured"
+        embedding_error: str | None = None
+        provider, provider_err = _optional_embedding_provider()
+        if provider_err is not None:
+            embedding_status = "failed"
+            embedding_error = provider_err
+        elif provider is not None:
+            if not chunk_rows:
+                embedding_status = "indexed"
+            else:
+                try:
+                    embedding_rows = prepare_chunk_embeddings(
+                        document_id=document_id,
+                        processing_signature=signature,
+                        chunk_rows=chunk_rows,
+                        provider=provider,
+                    )
+                    embedding_status = "indexed"
+                except EmbeddingError as exc:
+                    embedding_status = "failed"
+                    embedding_error = str(exc)
 
         heartbeat.stop()
         if heartbeat.ownership_lost:
@@ -290,7 +465,7 @@ def process_document(session: Session, document_id: str) -> DocumentProcessResul
                 f"Processing lease for document '{document_id}' was lost."
             )
 
-        # Tx B: replace chunks and mark PROCESSED only while we still own the token.
+        # Tx B: replace blocks, chunks (triggering FTS5 sync) and embeddings atomically.
         document = session.get(Document, document_id)
         if document is None:
             raise DocumentNotFoundError(f"Document '{document_id}' was not found.")
@@ -305,19 +480,27 @@ def process_document(session: Session, document_id: str) -> DocumentProcessResul
         session.execute(
             delete(DocumentChunk).where(DocumentChunk.document_id == document_id)
         )
+        session.execute(
+            delete(DocumentBlock).where(DocumentBlock.document_id == document_id)
+        )
         _tx_b_after_delete_hook()
 
-        for text_chunk in text_chunks:
-            session.add(
-                DocumentChunk(
-                    id=str(uuid.uuid4()),
-                    document_id=document_id,
-                    chunk_index=text_chunk.chunk_index,
-                    page_number=text_chunk.page_number,
-                    text=text_chunk.text,
-                    token_count=text_chunk.token_count,
-                )
-            )
+        for block_row in block_rows:
+            session.add(block_row)
+        session.flush()
+
+        for chunk_row in chunk_rows:
+            session.add(chunk_row)
+        session.flush()
+
+        for emb_row in embedding_rows:
+            session.add(emb_row)
+
+        total_pages = (
+            len(normalized.blocks)
+            if normalized.document_format is DocumentFormat.PDF
+            else document.total_pages
+        )
 
         # Conditional completion: stale attempts cannot overwrite a newer claim.
         completion = session.execute(
@@ -328,7 +511,16 @@ def process_document(session: Session, document_id: str) -> DocumentProcessResul
                 Document.processing_attempt_id == attempt_id,
             )
             .values(
-                total_pages=extraction.total_pages,
+                total_pages=total_pages,
+                total_blocks=len(normalized.blocks),
+                document_format=normalized.document_format.value,
+                mime_type=normalized.mime_type,
+                extractor_name=normalized.extractor.name,
+                extractor_version=normalized.extractor.version,
+                extractor_engine=normalized.extractor.engine,
+                extractor_engine_version=normalized.extractor.engine_version,
+                chunker_version=chunked.chunker_version,
+                provenance_version=PERSISTENT_PROVENANCE_VERSION,
                 tokenizer_encoding=tokenizer_encoding,
                 chunk_max_tokens=chunk_max_tokens,
                 chunk_overlap_tokens=chunk_overlap_tokens,
@@ -355,10 +547,19 @@ def process_document(session: Session, document_id: str) -> DocumentProcessResul
             filename=document.filename,
             status=document.status,
             total_pages=document.total_pages,
-            chunk_count=len(text_chunks),
+            total_blocks=len(normalized.blocks),
+            chunk_count=len(chunk_rows),
             tokenizer_encoding=tokenizer_encoding,
             chunk_max_tokens=chunk_max_tokens,
             chunk_overlap_tokens=chunk_overlap_tokens,
+            document_format=normalized.document_format.value,
+            extractor_name=normalized.extractor.name,
+            extractor_version=normalized.extractor.version,
+            chunker_version=chunked.chunker_version,
+            provenance_version=PERSISTENT_PROVENANCE_VERSION,
+            embedding_status=embedding_status,
+            embedded_chunk_count=len(embedding_rows),
+            embedding_error=embedding_error,
             updated_at=document.updated_at,
         )
     except DocumentOwnershipLostError:
@@ -372,8 +573,7 @@ def process_document(session: Session, document_id: str) -> DocumentProcessResul
         raise
     except Exception as exc:
         session.rollback()
-        # Preserve previously committed chunks by rolling back Tx B only.
-        # Mark FAILED only while this attempt still owns the document.
+        # Preserve previously committed blocks/chunks/FTS by rolling back Tx B only.
         _mark_document_failed(document_id, attempt_id, _safe_error_message(exc))
         if isinstance(exc, DocumentStoredFileError):
             raise

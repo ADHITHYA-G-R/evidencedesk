@@ -186,3 +186,7 @@ class LocatorCatalog:
     def kinds(self) -> tuple[str, ...]:
         """Registered kinds in sorted order."""
         return tuple(sorted(self._by_kind))
+
+    def get(self, kind: str) -> type[SourceLocator] | None:
+        """Return the locator class registered for ``kind``, or ``None``."""
+        return self._by_kind.get(kind)

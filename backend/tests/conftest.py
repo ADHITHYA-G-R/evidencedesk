@@ -38,6 +38,37 @@ APPLICATION_ENVIRONMENT_NAMES = (
     "PROCESSING_LEASE_RENEWAL_INTERVAL_SECONDS",
     "EVIDENCEDESK_DATABASE_URL",
     "SQLITE_BUSY_TIMEOUT_SECONDS",
+    "RETRIEVAL_DEFAULT_TOP_K",
+    "RETRIEVAL_LEXICAL_TOP_K",
+    "RETRIEVAL_SEMANTIC_TOP_K",
+    "RETRIEVAL_RRF_K",
+    "RETRIEVAL_MAX_CHUNKS_PER_DOCUMENT",
+    "EMBEDDING_PROVIDER",
+    "EMBEDDING_BASE_URL",
+    "EVIDENCEDESK_EMBEDDING_API_KEY",
+    "EMBEDDING_MODEL",
+    "EMBEDDING_MODEL_VERSION",
+    "EMBEDDING_DIMENSIONS",
+    "EMBEDDING_TIMEOUT_SECONDS",
+    "EMBEDDING_BATCH_SIZE",
+    "ONNX_EMBEDDING_MODEL_DIR",
+    "LLM_PROVIDER",
+    "LLM_BASE_URL",
+    "EVIDENCEDESK_LLM_API_KEY",
+    "LLM_MODEL",
+    "LLM_TIMEOUT_SECONDS",
+    "LLM_TEMPERATURE",
+    "LLM_MAX_OUTPUT_TOKENS",
+    "LLM_MAX_CONTEXT_CHUNKS",
+    "EVIDENCEDESK_UPLOAD_DIR",
+    "AUTH_SESSION_HOURS",
+    "AUTH_MAX_FAILED_LOGINS",
+    "AUTH_LOCKOUT_SECONDS",
+    "INVESTIGATION_MAX_QUERIES",
+    "INVESTIGATION_MAX_EVIDENCE_CHUNKS",
+    "INVESTIGATION_MAX_FINDINGS",
+    "INVESTIGATION_LLM_MAX_OUTPUT_TOKENS",
+    "CORS_ALLOW_ORIGINS",
 )
 
 
@@ -72,8 +103,10 @@ BaseSettings.__init__ = _settings_init_without_project_dotenv
 import pytest  # noqa: E402
 
 from app import main as app_main  # noqa: E402
+from app.api.deps import get_current_principal  # noqa: E402
 from app.db import init_db  # noqa: E402
 from app.db import session as db_session  # noqa: E402
+from app.services.access import Principal  # noqa: E402
 
 
 def pytest_sessionfinish(session: pytest.Session, exitstatus: int) -> None:
@@ -106,3 +139,31 @@ def _disable_startup_schema_mutation(
     """
     monkeypatch.setattr(init_db, "initialize_database", lambda: None)
     monkeypatch.setattr(app_main, "initialize_database", lambda: None)
+
+
+def pytest_configure(config: pytest.Config) -> None:
+    config.addinivalue_line(
+        "markers",
+        "real_auth: exercise real bearer-session authentication instead of the default "
+        "test administrator principal.",
+    )
+
+
+TEST_ADMIN_PRINCIPAL = Principal(user_id=None, username="test-admin", role="admin")
+
+
+@pytest.fixture(autouse=True)
+def _default_test_principal(request: pytest.FixtureRequest):  # noqa: ANN201
+    """Authenticate API calls as an administrator unless a test opts into real auth.
+
+    Tests written before authentication existed exercise document, retrieval and
+    QA behaviour, not authorization; access-control tests use ``real_auth``.
+    """
+    if request.node.get_closest_marker("real_auth") is not None:
+        yield
+        return
+    app_main.app.dependency_overrides[get_current_principal] = lambda: TEST_ADMIN_PRINCIPAL
+    try:
+        yield
+    finally:
+        app_main.app.dependency_overrides.pop(get_current_principal, None)

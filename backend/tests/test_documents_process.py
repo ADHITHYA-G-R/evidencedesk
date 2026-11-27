@@ -23,6 +23,7 @@ from starlette.testclient import TestClient
 from app.core.config import settings
 from app.db.base import Base
 from app.db.init_db import DatabaseSchemaError, verify_database_schema
+from app.db.models.block import DocumentBlock
 from app.db.models.chunk import DocumentChunk
 from app.db.models.document import Document, DocumentStatus
 from app.db.session import (
@@ -32,8 +33,9 @@ from app.db.session import (
 )
 from app.main import app
 from app.services import document_processing, storage
-from app.services.pdf_extraction import extract_text_from_pdf
-from app.services.text_chunking import chunk_pages
+from app.services.chunking import ChunkingConfig, chunk_document
+from app.services.extraction import DocumentFormat, create_default_registry
+from app.services.tokenization import get_default_tokenizer
 
 BACKEND_ROOT = Path(__file__).resolve().parents[1]
 DATABASE_URL_ENV = "EVIDENCEDESK_DATABASE_URL"
@@ -210,10 +212,27 @@ def test_persisted_chunks_match_chunker_output(
     response = _post_process(document_id)
     assert response.status_code == 200
 
-    extraction = extract_text_from_pdf(pdf_bytes)
-    expected = chunk_pages(extraction.pages, "fields.pdf")
+    normalized = create_default_registry().extract(DocumentFormat.PDF, pdf_bytes)
+    tokenizer = get_default_tokenizer(settings.tokenizer_encoding)
+    expected = chunk_document(
+        normalized,
+        config=ChunkingConfig(
+            max_tokens=settings.chunk_max_tokens,
+            overlap_tokens=settings.chunk_overlap_tokens,
+        ),
+        tokenizer=tokenizer,
+    ).chunks
 
     with session_factory() as database:
+        blocks = {
+            block.block_index: block
+            for block in database.scalars(
+                select(DocumentBlock)
+                .where(DocumentBlock.document_id == document_id)
+                .order_by(DocumentBlock.block_index)
+            ).all()
+        }
+        assert len(blocks) == len(normalized.blocks)
         rows = database.scalars(
             select(DocumentChunk)
             .where(DocumentChunk.document_id == document_id)
@@ -223,14 +242,20 @@ def test_persisted_chunks_match_chunker_output(
         assert response.json()["chunk_count"] == len(expected)
         for row, chunk in zip(rows, expected, strict=True):
             assert row.chunk_index == chunk.chunk_index
-            assert row.page_number == chunk.page_number
+            assert row.block_index == chunk.block_index
+            assert row.char_start == chunk.char_start
+            assert row.char_end == chunk.char_end
             assert row.text == chunk.text
             assert row.token_count == chunk.token_count
             assert uuid.UUID(row.id)
+            block = blocks[row.block_index]
+            assert row.source_block_id == block.id
+            assert block.text[row.char_start : row.char_end] == row.text
 
         document = database.get(Document, document_id)
         assert document is not None
         assert document.status == DocumentStatus.PROCESSED
+        assert document.has_universal_provenance is True
         assert document.tokenizer_encoding == settings.tokenizer_encoding
         assert document.chunk_max_tokens == settings.chunk_max_tokens
         assert document.chunk_overlap_tokens == settings.chunk_overlap_tokens
@@ -373,7 +398,7 @@ def test_failure_preserves_previous_committed_chunks(
     def _boom(*_args, **_kwargs):  # noqa: ANN002, ANN003
         raise RuntimeError("simulated chunk replacement failure")
 
-    monkeypatch.setattr(document_processing, "chunk_pages", _boom)
+    monkeypatch.setattr(document_processing, "chunk_normalized_document", _boom)
 
     response = _post_process(document_id)
     assert response.status_code == 500
@@ -446,17 +471,17 @@ def test_concurrent_full_process_requests_conflict(
     pdf_bytes = _make_pdf(["Concurrent full processing guard"])
     document_id = _post_upload("concurrent-full.pdf", pdf_bytes).json()["id"]
 
-    original_extract = document_processing.extract_text_from_pdf
+    original_extract = document_processing.extract_document_bytes
     holding = threading.Event()
     release = threading.Event()
     first_result: dict[str, object] = {}
 
-    def _holding_extract(pdf_bytes_arg: bytes):  # noqa: ANN202
+    def _holding_extract(pdf_bytes_arg: bytes, document_format=DocumentFormat.PDF):  # noqa: ANN001, ANN202
         holding.set()
         assert release.wait(timeout=30)
-        return original_extract(pdf_bytes_arg)
+        return original_extract(pdf_bytes_arg, document_format)
 
-    monkeypatch.setattr(document_processing, "extract_text_from_pdf", _holding_extract)
+    monkeypatch.setattr(document_processing, "extract_document_bytes", _holding_extract)
 
     def _first_worker() -> None:
         with TestClient(app) as client:
@@ -553,17 +578,17 @@ def test_old_attempt_cannot_commit_after_reclaim(
     pdf_bytes = _make_pdf(["Old attempt must not overwrite newer chunks"])
     document_id = _post_upload("stale-commit.pdf", pdf_bytes).json()["id"]
 
-    original_extract = document_processing.extract_text_from_pdf
+    original_extract = document_processing.extract_document_bytes
     held = threading.Event()
     resume = threading.Event()
     stale_result: dict[str, object] = {}
 
-    def _blocking_extract(pdf_bytes_arg: bytes):  # noqa: ANN202
+    def _blocking_extract(pdf_bytes_arg: bytes, document_format=DocumentFormat.PDF):  # noqa: ANN001, ANN202
         held.set()
         assert resume.wait(timeout=30)
-        return original_extract(pdf_bytes_arg)
+        return original_extract(pdf_bytes_arg, document_format)
 
-    monkeypatch.setattr(document_processing, "extract_text_from_pdf", _blocking_extract)
+    monkeypatch.setattr(document_processing, "extract_document_bytes", _blocking_extract)
 
     def _stale_worker() -> None:
         with TestClient(app) as client:
@@ -584,7 +609,7 @@ def test_old_attempt_cannot_commit_after_reclaim(
 
     monkeypatch.setattr(
         document_processing,
-        "extract_text_from_pdf",
+        "extract_document_bytes",
         original_extract,
     )
     reclaim = _post_process(document_id)
@@ -626,17 +651,17 @@ def test_old_attempt_cannot_mark_newer_attempt_failed(
     pdf_bytes = _make_pdf(["Old failure must not clobber newer owner"])
     document_id = _post_upload("stale-failed.pdf", pdf_bytes).json()["id"]
 
-    original_extract = document_processing.extract_text_from_pdf
+    original_extract = document_processing.extract_document_bytes
     held = threading.Event()
     resume = threading.Event()
     stale_result: dict[str, object] = {}
 
-    def _blocking_then_fail(pdf_bytes_arg: bytes):  # noqa: ANN202
+    def _blocking_then_fail(pdf_bytes_arg: bytes, document_format=DocumentFormat.PDF):  # noqa: ANN001, ANN202
         held.set()
         assert resume.wait(timeout=30)
         raise RuntimeError("stale attempt failing after reclaim")
 
-    monkeypatch.setattr(document_processing, "extract_text_from_pdf", _blocking_then_fail)
+    monkeypatch.setattr(document_processing, "extract_document_bytes", _blocking_then_fail)
 
     def _stale_worker() -> None:
         with TestClient(app) as client:
@@ -655,7 +680,7 @@ def test_old_attempt_cannot_mark_newer_attempt_failed(
         )
         database.commit()
 
-    monkeypatch.setattr(document_processing, "extract_text_from_pdf", original_extract)
+    monkeypatch.setattr(document_processing, "extract_document_bytes", original_extract)
     reclaim = _post_process(document_id)
     assert reclaim.status_code == 200
 
@@ -683,10 +708,10 @@ def test_heartbeat_renews_active_lease(
     pdf_bytes = _make_pdf(["Heartbeat renews lease while working"])
     document_id = _post_upload("heartbeat.pdf", pdf_bytes).json()["id"]
 
-    original_extract = document_processing.extract_text_from_pdf
+    original_extract = document_processing.extract_document_bytes
     observed: list[datetime] = []
 
-    def _slow_extract(pdf_bytes_arg: bytes):  # noqa: ANN202
+    def _slow_extract(pdf_bytes_arg: bytes, document_format=DocumentFormat.PDF):  # noqa: ANN001, ANN202
         time.sleep(0.5)
         with session_factory() as database:
             document = database.get(Document, document_id)
@@ -699,9 +724,9 @@ def test_heartbeat_renews_active_lease(
             assert document is not None
             assert document.processing_lease_expires_at is not None
             observed.append(document.processing_lease_expires_at)
-        return original_extract(pdf_bytes_arg)
+        return original_extract(pdf_bytes_arg, document_format)
 
-    monkeypatch.setattr(document_processing, "extract_text_from_pdf", _slow_extract)
+    monkeypatch.setattr(document_processing, "extract_document_bytes", _slow_extract)
 
     response = _post_process(document_id)
     assert response.status_code == 200
@@ -899,11 +924,14 @@ def test_alembic_stamp_baseline_then_upgrade_existing_documents(
 
     engine = create_engine(f"sqlite:///{database_path}")
     inspector = inspect(engine)
-    assert "document_chunks" in inspector.get_table_names()
+    table_names = set(inspector.get_table_names())
+    assert {"document_chunks", "document_blocks", "chunk_embeddings", "document_chunks_fts"} <= table_names
     document_columns = {column["name"] for column in inspector.get_columns("documents")}
     assert "tokenizer_encoding" in document_columns
     assert "processing_attempt_id" in document_columns
     assert "processing_lease_expires_at" in document_columns
+    assert "provenance_version" in document_columns
+    assert "extractor_name" in document_columns
     with engine.connect() as connection:
         row = connection.execute(
             text("SELECT filename, status FROM documents WHERE id = :id"),
@@ -912,7 +940,7 @@ def test_alembic_stamp_baseline_then_upgrade_existing_documents(
         assert row[0] == "existing.pdf"
         assert row[1] == "uploaded"
         version = connection.execute(text("SELECT version_num FROM alembic_version")).scalar()
-        assert version == "0003_processing_lease"
+        assert version == "0005_auth_investigations"
     engine.dispose()
 
 

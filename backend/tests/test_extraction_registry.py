@@ -124,11 +124,24 @@ def _assert_empty(registry: ExtractorRegistry) -> None:
 # --------------------------------------------------------------------------
 
 
-def test_default_registry_contains_exactly_the_native_pdf_extractor() -> None:
+def test_default_registry_contains_exactly_the_implemented_extractors() -> None:
     registry = create_default_registry()
 
-    assert registry.supported_formats() == (DocumentFormat.PDF,)
-    assert registry.locator_kinds() == ("pdf.page",)
+    assert set(registry.supported_formats()) == {
+        DocumentFormat.PDF,
+        DocumentFormat.TXT,
+        DocumentFormat.CSV,
+        DocumentFormat.DOCX,
+        DocumentFormat.XLSX,
+    }
+    assert registry.locator_kinds() == (
+        "csv.rows",
+        "docx.paragraphs",
+        "docx.table_rows",
+        "pdf.page",
+        "txt.lines",
+        "xlsx.rows",
+    )
     assert isinstance(registry.resolve(DocumentFormat.PDF), PdfDocumentExtractor)
     assert registry.resolve("pdf") is registry.resolve(DocumentFormat.PDF)
     assert registry.supports(DocumentFormat.PDF) and registry.supports("pdf")
@@ -144,7 +157,7 @@ def test_default_registry_is_a_fresh_instance_each_time() -> None:
 def test_default_registry_does_not_claim_other_formats() -> None:
     registry = create_default_registry()
 
-    for claimed in ["docx", "xlsx", "pptx", "csv", "txt", "eml", "png", "image", "jpeg"]:
+    for claimed in ["pptx", "doc", "xls", "xlsm", "eml", "msg", "png", "image", "jpeg"]:
         assert registry.supports(claimed) is False
         with pytest.raises(UnsupportedFormatError):
             registry.resolve(claimed)
@@ -165,7 +178,7 @@ def test_empty_registry_resolves_nothing() -> None:
 
 @pytest.mark.parametrize(
     "value",
-    ["docx", "PDF", "Pdf", "", " pdf", ".pdf", "application/pdf", "report.pdf", None, 5, b"pdf"],
+    ["pptx", "PDF", "Pdf", "", " pdf", ".pdf", "application/pdf", "report.pdf", None, 5, b"pdf"],
 )
 def test_unrecognized_format_values_are_unsupported_not_guessed(value: object) -> None:
     registry, _ = _registered()

@@ -443,7 +443,7 @@ def test_extraction_package_needs_no_web_database_settings_or_storage(tmp_path: 
     assert completed.stdout.strip() == "LOADED:"
 
 
-def test_existing_application_does_not_use_the_extraction_package_yet(tmp_path: Path) -> None:
+def test_application_integrates_universal_extraction_package(tmp_path: Path) -> None:
     code = (
         "import sys\n"
         "import app.main\n"
@@ -454,4 +454,4 @@ def test_existing_application_does_not_use_the_extraction_package_yet(tmp_path: 
     completed = _run_python(code, tmp_path)
 
     assert completed.returncode == 0, completed.stderr
-    assert completed.stdout.strip() == "USES_EXTRACTION:False"
+    assert completed.stdout.strip() == "USES_EXTRACTION:True"

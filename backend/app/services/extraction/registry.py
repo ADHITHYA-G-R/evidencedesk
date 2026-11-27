@@ -167,15 +167,21 @@ class ExtractorRegistry:
 
 
 def create_default_registry() -> ExtractorRegistry:
-    """A new registry holding exactly the extractors that exist today: native PDF.
+    """A new registry holding exactly the extractors that exist today.
 
-    Returns a fresh instance (with a fresh locator catalog) on every call; there
-    is no shared global registry.
+    Native PDF, UTF-8 text, CSV, DOCX and XLSX. Returns a fresh instance (with a
+    fresh locator catalog) on every call; there is no shared global registry.
     """
+    from app.services.extraction.office import DocxDocumentExtractor, XlsxDocumentExtractor
     from app.services.extraction.pdf import PdfDocumentExtractor
+    from app.services.extraction.text_formats import CsvDocumentExtractor, TextDocumentExtractor
 
     registry = ExtractorRegistry()
     registry.register(PdfDocumentExtractor())
+    registry.register(TextDocumentExtractor())
+    registry.register(CsvDocumentExtractor())
+    registry.register(DocxDocumentExtractor())
+    registry.register(XlsxDocumentExtractor())
     return registry
 
 

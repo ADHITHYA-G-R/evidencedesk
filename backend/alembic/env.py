@@ -8,7 +8,12 @@ from alembic import context
 from sqlalchemy import pool
 
 from app.db.base import Base
-from app.db.models import Document, DocumentChunk  # noqa: F401
+from app.db.models import (  # noqa: F401
+    ChunkEmbedding,
+    Document,
+    DocumentBlock,
+    DocumentChunk,
+)
 from app.db.session import create_database_engine
 from app.db.url import require_explicit_database_url
 

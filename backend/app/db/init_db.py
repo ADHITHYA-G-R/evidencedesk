@@ -5,7 +5,12 @@ from __future__ import annotations
 from sqlalchemy import inspect
 from sqlalchemy.engine import Engine
 
-from app.db.models import Document, DocumentChunk  # noqa: F401
+from app.db.models import (  # noqa: F401
+    ChunkEmbedding,
+    Document,
+    DocumentBlock,
+    DocumentChunk,
+)
 from app.db.session import engine, read_only_engine
 from app.db.url import describe_database_url
 
@@ -17,19 +22,62 @@ REQUIRED_DOCUMENT_COLUMNS = {
     "sha256",
     "file_size_bytes",
     "total_pages",
+    "total_blocks",
     "status",
     "processing_error",
+    "document_format",
+    "mime_type",
+    "extractor_name",
+    "extractor_version",
+    "extractor_engine",
+    "extractor_engine_version",
+    "chunker_version",
+    "provenance_version",
     "tokenizer_encoding",
     "chunk_max_tokens",
     "chunk_overlap_tokens",
     "processing_attempt_id",
     "processing_started_at",
     "processing_lease_expires_at",
+    "owner_user_id",
+    "department",
+    "access_level",
     "created_at",
     "updated_at",
 }
 
-REQUIRED_TABLES = {"documents", "document_chunks"}
+REQUIRED_CHUNK_COLUMNS = {
+    "id",
+    "document_id",
+    "source_block_id",
+    "chunk_index",
+    "page_number",
+    "block_index",
+    "char_start",
+    "char_end",
+    "locator_schema_version",
+    "locator_kind",
+    "locator_json",
+    "section_json",
+    "content_type",
+    "text",
+    "token_count",
+    "created_at",
+}
+
+REQUIRED_TABLES = {
+    "documents",
+    "document_blocks",
+    "document_chunks",
+    "document_chunks_fts",
+    "chunk_embeddings",
+    "users",
+    "auth_sessions",
+    "investigations",
+    "investigation_entries",
+    "investigation_findings",
+    "evidence_snapshots",
+}
 
 
 class DatabaseSchemaError(RuntimeError):
@@ -60,11 +108,23 @@ def verify_database_schema(bind: Engine = engine) -> None:
     document_columns = {
         column["name"] for column in inspector.get_columns("documents")
     }
-    missing_columns = REQUIRED_DOCUMENT_COLUMNS - document_columns
-    if missing_columns:
+    missing_doc_columns = REQUIRED_DOCUMENT_COLUMNS - document_columns
+    if missing_doc_columns:
         raise DatabaseSchemaError(
             f"Database schema ({target}) is outdated; documents is missing "
-            f"columns {sorted(missing_columns)}. Apply Alembic migrations with "
+            f"columns {sorted(missing_doc_columns)}. Apply Alembic migrations with "
+            "EVIDENCEDESK_DATABASE_URL set explicitly "
+            "(alembic upgrade head). Automatic create_all is disabled."
+        )
+
+    chunk_columns = {
+        column["name"] for column in inspector.get_columns("document_chunks")
+    }
+    missing_chunk_columns = REQUIRED_CHUNK_COLUMNS - chunk_columns
+    if missing_chunk_columns:
+        raise DatabaseSchemaError(
+            f"Database schema ({target}) is outdated; document_chunks is missing "
+            f"columns {sorted(missing_chunk_columns)}. Apply Alembic migrations with "
             "EVIDENCEDESK_DATABASE_URL set explicitly "
             "(alembic upgrade head). Automatic create_all is disabled."
         )

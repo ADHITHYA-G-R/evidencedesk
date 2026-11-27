@@ -186,7 +186,7 @@ def test_alembic_and_runtime_resolve_the_same_database(
             version = connection.execute(
                 text("SELECT version_num FROM alembic_version")
             ).scalar()
-        assert version == "0003_processing_lease"
+        assert version == "0005_auth_investigations"
     finally:
         engine.dispose()
 

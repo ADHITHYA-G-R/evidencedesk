@@ -44,21 +44,29 @@ _EXTRACTOR_NAME_PATTERN = re.compile(r"^[a-z0-9][a-z0-9._-]*$")
 class DocumentFormat(str, Enum):
     """Document formats the platform has a normalized representation for.
 
-    A member exists only once an extractor for it exists; PDF is the only one
-    today. Formats are identified by the caller, never inferred from a file name.
+    A member exists only once an extractor for it exists. Formats are identified
+    by the caller (upload validation or a stored record), never inferred by an
+    extractor from a file name.
     """
 
     PDF = "pdf"
+    TXT = "txt"
+    CSV = "csv"
+    DOCX = "docx"
+    XLSX = "xlsx"
 
 
 class BlockContentType(str, Enum):
     """Kind of content a block holds.
 
-    ``TEXT`` is plain text. Further members (for example tabular content) are
-    added together with the extractor that produces them.
+    ``TEXT`` is prose read verbatim from the source. ``TABLE`` is a
+    deterministic, versioned rendering of tabular rows in which every value is
+    paired with its column header (see ``app.services.extraction.tabular``);
+    its text is not a byte-for-byte copy of the source file.
     """
 
     TEXT = "text"
+    TABLE = "table"
 
 
 @dataclass(frozen=True, slots=True)

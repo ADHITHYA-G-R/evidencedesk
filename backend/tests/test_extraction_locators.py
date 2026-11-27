@@ -132,7 +132,10 @@ def test_a_new_catalog_is_empty_and_independent_of_other_catalogs() -> None:
 def test_defining_a_conflicting_class_has_no_effect_until_it_is_registered() -> None:
     _locator_class("pdf.page", "page")  # same kind as PdfPageLocator, never registered
 
-    assert create_default_registry().locator_kinds() == ("pdf.page",)
+    registry = create_default_registry()
+    assert registry.locator_kinds().count("pdf.page") == 1
+    document = registry.extract("txt", b"still constructible")
+    assert document.blocks[0].locator.kind == "txt.lines"
 
 
 def test_registering_the_same_class_again_is_a_no_op() -> None:

@@ -13,7 +13,9 @@ from sqlalchemy.orm import Mapped, mapped_column, relationship
 from app.db.base import Base
 
 if TYPE_CHECKING:
+    from app.db.models.block import DocumentBlock
     from app.db.models.chunk import DocumentChunk
+    from app.db.models.embedding import ChunkEmbedding
 
 
 class DocumentStatus(str, Enum):
@@ -26,7 +28,7 @@ class DocumentStatus(str, Enum):
 
 
 class Document(Base):
-    """Persistent metadata for an uploaded PDF document."""
+    """Persistent metadata for an uploaded document."""
 
     __tablename__ = "documents"
 
@@ -61,6 +63,11 @@ class Document(Base):
         nullable=True,
     )
 
+    total_blocks: Mapped[int | None] = mapped_column(
+        Integer,
+        nullable=True,
+    )
+
     status: Mapped[DocumentStatus] = mapped_column(
         SQLAlchemyEnum(
             DocumentStatus,
@@ -75,8 +82,48 @@ class Document(Base):
         nullable=True,
     )
 
-    tokenizer_encoding: Mapped[str | None] = mapped_column(
+    document_format: Mapped[str | None] = mapped_column(
+        String(32),
+        nullable=True,
+    )
+
+    mime_type: Mapped[str | None] = mapped_column(
+        String(128),
+        nullable=True,
+    )
+
+    extractor_name: Mapped[str | None] = mapped_column(
+        String(128),
+        nullable=True,
+    )
+
+    extractor_version: Mapped[str | None] = mapped_column(
         String(64),
+        nullable=True,
+    )
+
+    extractor_engine: Mapped[str | None] = mapped_column(
+        String(128),
+        nullable=True,
+    )
+
+    extractor_engine_version: Mapped[str | None] = mapped_column(
+        String(64),
+        nullable=True,
+    )
+
+    chunker_version: Mapped[str | None] = mapped_column(
+        String(64),
+        nullable=True,
+    )
+
+    provenance_version: Mapped[str | None] = mapped_column(
+        String(32),
+        nullable=True,
+    )
+
+    tokenizer_encoding: Mapped[str | None] = mapped_column(
+        String(128),
         nullable=True,
     )
 
@@ -105,6 +152,29 @@ class Document(Base):
         nullable=True,
     )
 
+    # Access control (see app.services.access). Rows created before access
+    # control existed have no owner and default to "restricted" (admins only).
+    # No database foreign key: SQLite cannot add or drop one in place without
+    # recreating the documents table (which would cascade-delete its chunks);
+    # users are deactivated, never deleted.
+    owner_user_id: Mapped[str | None] = mapped_column(
+        String(36),
+        nullable=True,
+        index=True,
+    )
+
+    department: Mapped[str | None] = mapped_column(
+        String(128),
+        nullable=True,
+    )
+
+    access_level: Mapped[str] = mapped_column(
+        String(16),
+        nullable=False,
+        default="restricted",
+        server_default="restricted",
+    )
+
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True),
         nullable=False,
@@ -118,9 +188,68 @@ class Document(Base):
         onupdate=func.now(),
     )
 
+    blocks: Mapped[list[DocumentBlock]] = relationship(
+        "DocumentBlock",
+        back_populates="document",
+        cascade="all, delete-orphan",
+        passive_deletes=True,
+    )
+
     chunks: Mapped[list[DocumentChunk]] = relationship(
         "DocumentChunk",
         back_populates="document",
         cascade="all, delete-orphan",
         passive_deletes=True,
     )
+
+    embeddings: Mapped[list[ChunkEmbedding]] = relationship(
+        "ChunkEmbedding",
+        back_populates="document",
+        cascade="all, delete-orphan",
+        passive_deletes=True,
+    )
+
+    @property
+    def has_universal_provenance(self) -> bool:
+        """True when processed with verified block/chunk/locator provenance."""
+        return (
+            self.provenance_version is not None
+            and self.chunker_version is not None
+            and self.extractor_name is not None
+            and self.extractor_version is not None
+        )
+
+    @property
+    def requires_reprocessing(self) -> bool:
+        """True for legacy processed documents lacking universal provenance."""
+        return self.status == DocumentStatus.PROCESSED and not self.has_universal_provenance
+
+    @property
+    def provenance_status(self) -> str:
+        if self.status == DocumentStatus.PROCESSED:
+            return (
+                "verified"
+                if self.has_universal_provenance
+                else "legacy_reprocessing_required"
+            )
+        if self.status == DocumentStatus.UPLOADED:
+            return "pending"
+        if self.status == DocumentStatus.PROCESSING:
+            return "processing"
+        return "failed"
+
+    def processing_signature(self) -> str | None:
+        """Stable processing configuration signature for embedding compatibility."""
+        if not self.has_universal_provenance:
+            return None
+        return "|".join(
+            [
+                str(self.extractor_name),
+                str(self.extractor_version),
+                str(self.chunker_version),
+                str(self.tokenizer_encoding),
+                str(self.chunk_max_tokens),
+                str(self.chunk_overlap_tokens),
+                str(self.provenance_version),
+            ]
+        )
