@@ -39,7 +39,7 @@ def test_every_settings_field_is_covered_by_the_environment_clearing_list(
     assert not missing, f"add to APPLICATION_ENVIRONMENT_NAMES in conftest.py: {missing}"
 
 
-def test_only_the_database_guard_remains_in_the_application_environment(
+def test_only_the_test_guards_remain_in_the_application_environment(
     application_environment_names: tuple[str, ...],
     runtime_guard_database_path: Path,
 ) -> None:
@@ -49,7 +49,11 @@ def test_only_the_database_guard_remains_in_the_application_environment(
         {key.upper(): value for key, value in os.environ.items() if key.upper().startswith("EVIDENCEDESK_")}
     )
 
-    assert present == {"EVIDENCEDESK_DATABASE_URL": f"sqlite:///{runtime_guard_database_path}"}
+    assert present == {
+        "EVIDENCEDESK_DATABASE_URL": f"sqlite:///{runtime_guard_database_path}",
+        "EVIDENCEDESK_ENV_FILE": "none",
+        "EVIDENCEDESK_BLOCK_PAID_REQUESTS": "1",
+    }
 
 
 @pytest.mark.parametrize(

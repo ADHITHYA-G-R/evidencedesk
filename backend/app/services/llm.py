@@ -19,6 +19,16 @@ import httpx
 from pydantic import SecretStr
 
 from app.core.config import Settings, settings
+from app.core.external_requests import guarded_transport
+from app.services.calculations import SUPPORTED_OPERATIONS, CalculationOperand, CalculationSpec
+
+CLAIM_TYPES = (
+    "documented_fact",
+    "inference",
+    "derived_calculation",
+    "uncertainty",
+    "missing_evidence",
+)
 
 VALID_ANSWER_STATUSES = frozenset(
     {
@@ -147,6 +157,16 @@ class GroundedQuote:
 
 
 @dataclass(frozen=True, slots=True)
+class RawClaim:
+    """One material claim as the model declared it, before any verification."""
+
+    text: str
+    claim_type: str
+    evidence: tuple[GroundedQuote, ...]
+    calculation: CalculationSpec | None = None
+
+
+@dataclass(frozen=True, slots=True)
 class RawGroundedLLMResponse:
     answer: str
     answer_status: str
@@ -154,6 +174,9 @@ class RawGroundedLLMResponse:
     supporting_quotes: tuple[GroundedQuote, ...]
     uncertainty_or_gaps: str | None
     warnings: tuple[str, ...]
+    # Empty for providers or legacy responses without claim structure; verification then
+    # falls back to the sentence-level heuristic.
+    claims: tuple[RawClaim, ...] = ()
 
 
 @runtime_checkable
@@ -186,35 +209,57 @@ class JSONCompletionProvider(Protocol):
     ) -> str: ...
 
 
+_QUOTE_REF_SCHEMA: dict[str, Any] = {
+    "type": "object",
+    "properties": {"evidence_id": {"type": "string"}, "quote": {"type": "string"}},
+    "required": ["evidence_id", "quote"],
+    "additionalProperties": False,
+}
+_CALCULATION_SCHEMA: dict[str, Any] = {
+    "type": "object",
+    "properties": {
+        "operation": {"type": "string", "enum": list(SUPPORTED_OPERATIONS)},
+        "operands": {
+            "type": "array",
+            "items": {
+                "type": "object",
+                "properties": {
+                    "value": {"type": "string"},
+                    "evidence_id": {"type": "string"},
+                    "quote": {"type": "string"},
+                },
+                "required": ["value", "evidence_id", "quote"],
+                "additionalProperties": False,
+            },
+        },
+        "result": {"type": "string"},
+    },
+    "required": ["operation", "operands", "result"],
+    "additionalProperties": False,
+}
 GROUNDED_ANSWER_SCHEMA: dict[str, Any] = {
     "type": "object",
     "properties": {
         "answer": {"type": "string"},
         "answer_status": {"type": "string", "enum": sorted(VALID_ANSWER_STATUSES)},
-        "cited_evidence_ids": {"type": "array", "items": {"type": "string"}},
-        "supporting_quotes": {
+        "claims": {
             "type": "array",
             "items": {
                 "type": "object",
                 "properties": {
-                    "evidence_id": {"type": "string"},
-                    "quote": {"type": "string"},
+                    "text": {"type": "string"},
+                    "claim_type": {"type": "string", "enum": list(CLAIM_TYPES)},
+                    "evidence": {"type": "array", "items": _QUOTE_REF_SCHEMA},
+                    "calculation": {"anyOf": [_CALCULATION_SCHEMA, {"type": "null"}]},
                 },
-                "required": ["evidence_id", "quote"],
+                "required": ["text", "claim_type", "evidence", "calculation"],
                 "additionalProperties": False,
             },
         },
         "uncertainty_or_gaps": {"anyOf": [{"type": "string"}, {"type": "null"}]},
         "warnings": {"type": "array", "items": {"type": "string"}},
     },
-    "required": [
-        "answer",
-        "answer_status",
-        "cited_evidence_ids",
-        "supporting_quotes",
-        "uncertainty_or_gaps",
-        "warnings",
-    ],
+    "required": ["answer", "answer_status", "claims", "uncertainty_or_gaps", "warnings"],
     "additionalProperties": False,
 }
 
@@ -249,15 +294,22 @@ def build_grounded_prompts(
         "GROUNDING\n"
         "2. Use only facts explicitly stated in the passages. Do not use outside knowledge and do "
         "not guess missing, blank, redacted or \"N/A\" values.\n"
-        "3. Separate facts from inferences. State facts as the documents state them. If you must "
-        "combine facts (for example comparing two figures), start that step with \"Inference:\" "
-        "and keep it minimal. Never present an inference as something a document says.\n"
-        "4. Support every factual statement with cited evidence IDs and with supporting quotes "
-        "copied character for character from that passage: no paraphrase, no ellipsis, no joining "
-        "of two passages into one quote. Prefer short quotes that contain the specific value, "
-        "date or condition you rely on.\n"
-        "5. cited_evidence_ids may only contain IDs shown in the evidence. Never invent IDs, "
-        "document names, page numbers or quotes.\n"
+        "3. List each material claim of your answer in \"claims\" with one claim_type:\n"
+        "   - documented_fact: a passage states it. Give the evidence ID and a quote that states it.\n"
+        "   - derived_calculation: a number you computed from stated numbers. Fill \"calculation\" "
+        "with the operation (add, subtract, multiply, divide, percentage_change, percentage_of), "
+        "every operand's value with its evidence ID and verbatim quote, and the result. Compute "
+        "nothing that is not declared this way.\n"
+        "   - inference: a conclusion you draw from documented facts, including a yes/no verdict. "
+        "Reference the evidence it rests on. Never present an inference as a document statement.\n"
+        "   - uncertainty: a limitation of the evidence. missing_evidence: something the passages "
+        "do not contain. These need no quote.\n"
+        "4. Quotes are copied character for character from the cited passage: no paraphrase, no "
+        "ellipsis, no joining of two passages. Use the shortest span that contains the value, date "
+        "or condition. Use \"calculation\": null for every claim that is not a calculation.\n"
+        "5. Only use evidence IDs shown in the evidence. Never invent IDs, document names, page "
+        "numbers or quotes. A quote must support the claim it is attached to, not merely come "
+        "from the same document.\n"
         "\n"
         "CROSS-DOCUMENT AND CONTRACT REASONING\n"
         "6. Check authority and status. An approved, signed or in-force document outranks a "
@@ -267,27 +319,36 @@ def build_grounded_prompts(
         "documents themselves do not show which prevails, use conflicting_evidence and cite "
         "every side.\n"
         "8. Preserve negations, conditions, thresholds, exceptions, carve-outs, required "
-        "approvers, units and currency exactly. Do not convert currencies or recompute figures "
-        "unless asked.\n"
+        "approvers, units and currency exactly. Do not convert currencies.\n"
         "9. Note missing approvals, missing signatures, absent values and scope limits (for "
         "example a policy that covers employees but not contractors).\n"
         "10. Describe what contractual or regulatory text says; do not state legal conclusions. "
         "Put anything with legal significance in warnings as an indicator for human review.\n"
         "\n"
         "ANSWER STATUS\n"
-        "- answered: the evidence directly and fully answers the question.\n"
+        "- answered: the evidence directly and fully answers the question. This includes a value "
+        "the document itself records as unavailable (for example \"N/A\" with a reason): answer "
+        "that it is recorded as unavailable, quote that record as a documented_fact and do not "
+        "supply a value.\n"
         "- partially_answered: only part is answered; say what is missing in uncertainty_or_gaps.\n"
-        "- insufficient_evidence: the evidence does not contain the answer, or the value is "
-        "missing, unconfirmed or cannot be verified. Say what is missing; do not guess. Leave "
-        "cited_evidence_ids and supporting_quotes empty if nothing relevant was retrieved.\n"
+        "- insufficient_evidence: the passages do not address the question, or the value is "
+        "unconfirmed or cannot be verified. Say what is missing; do not guess.\n"
         "- conflicting_evidence: passages disagree and the documents do not resolve it.\n"
+        "\n"
+        "LENGTH\n"
+        "Match the length to the question. A simple factual lookup needs one to three sentences "
+        "and one to three claims. Add background, cross-document context or legal caveats only "
+        "when the question needs them; put essential caveats in uncertainty_or_gaps.\n"
         "\n"
         "OUTPUT\n"
         "Return ONLY one valid JSON object with keys:\n"
-        '   - "answer": string\n'
+        '   - "answer": string (concise prose for the reader)\n'
         '   - "answer_status": one of "answered", "partially_answered", "insufficient_evidence", "conflicting_evidence"\n'
-        '   - "cited_evidence_ids": array of strings (only IDs from the provided evidence)\n'
-        '   - "supporting_quotes": array of {"evidence_id": string, "quote": exact verbatim substring from that evidence}\n'
+        '   - "claims": array of {"text": string, "claim_type": one of "documented_fact", "inference", '
+        '"derived_calculation", "uncertainty", "missing_evidence", "evidence": array of '
+        '{"evidence_id": string, "quote": exact verbatim substring of that evidence}, '
+        '"calculation": null or {"operation": string, "operands": array of {"value": string, '
+        '"evidence_id": string, "quote": string}, "result": string}}\n'
         '   - "uncertainty_or_gaps": string or null\n'
         '   - "warnings": array of strings\n'
     )
@@ -364,27 +425,20 @@ def parse_grounded_json(raw_text: str) -> RawGroundedLLMResponse:
     cited_raw = data.get("cited_evidence_ids", [])
     if not isinstance(cited_raw, list) or not all(isinstance(x, str) for x in cited_raw):
         raise LLMOutputFormatError("LLM JSON 'cited_evidence_ids' must be a list of strings.")
-    cited_ids = tuple(dict.fromkeys(item.strip() for item in cited_raw if item.strip()))
 
     quotes_raw = data.get("supporting_quotes", [])
     if not isinstance(quotes_raw, list):
         raise LLMOutputFormatError("LLM JSON 'supporting_quotes' must be a list.")
-    quotes: list[GroundedQuote] = []
-    for entry in quotes_raw:
-        if (
-            not isinstance(entry, dict)
-            or not isinstance(entry.get("evidence_id"), str)
-            or not isinstance(entry.get("quote"), str)
-        ):
-            raise LLMOutputFormatError(
-                "Each item in 'supporting_quotes' must have string 'evidence_id' and 'quote'."
-            )
-        quotes.append(
-            GroundedQuote(
-                evidence_id=entry["evidence_id"].strip(),
-                quote=entry["quote"],
-            )
-        )
+    quotes = [_parse_quote_ref(entry, "supporting_quotes") for entry in quotes_raw]
+
+    claims = _parse_claims(data.get("claims", []))
+    claim_quotes = [ref for claim in claims for ref in claim.evidence if ref.quote.strip()]
+    claim_ids = [ref.evidence_id for claim in claims for ref in claim.evidence]
+    claim_ids += [op.evidence_id for claim in claims if claim.calculation for op in claim.calculation.operands]
+    cited_ids = tuple(
+        dict.fromkeys(item.strip() for item in [*cited_raw, *claim_ids] if item.strip())
+    )
+    quotes = list(dict.fromkeys([*quotes, *claim_quotes]))
 
     uncertainty = data.get("uncertainty_or_gaps")
     if uncertainty is not None and not isinstance(uncertainty, str):
@@ -401,7 +455,67 @@ def parse_grounded_json(raw_text: str) -> RawGroundedLLMResponse:
         supporting_quotes=tuple(quotes),
         uncertainty_or_gaps=uncertainty.strip() if isinstance(uncertainty, str) and uncertainty.strip() else None,
         warnings=tuple(w.strip() for w in warnings_raw if w.strip()),
+        claims=claims,
     )
+
+
+def _parse_quote_ref(entry: object, where: str) -> GroundedQuote:
+    if (
+        not isinstance(entry, dict)
+        or not isinstance(entry.get("evidence_id"), str)
+        or not isinstance(entry.get("quote"), str)
+    ):
+        raise LLMOutputFormatError(f"Each item in '{where}' must have string 'evidence_id' and 'quote'.")
+    return GroundedQuote(evidence_id=entry["evidence_id"].strip(), quote=entry["quote"])
+
+
+def _parse_calculation(raw: object) -> CalculationSpec | None:
+    if raw is None:
+        return None
+    if not isinstance(raw, dict):
+        raise LLMOutputFormatError("A claim 'calculation' must be an object or null.")
+    operation = raw.get("operation")
+    operands = raw.get("operands")
+    result = raw.get("result")
+    if not isinstance(operation, str) or not isinstance(operands, list) or not isinstance(result, str):
+        raise LLMOutputFormatError("A calculation needs string 'operation', list 'operands' and string 'result'.")
+    parsed: list[CalculationOperand] = []
+    for operand in operands:
+        if not isinstance(operand, dict) or not all(
+            isinstance(operand.get(key), str) for key in ("value", "evidence_id", "quote")
+        ):
+            raise LLMOutputFormatError("Each calculation operand needs string 'value', 'evidence_id' and 'quote'.")
+        parsed.append(CalculationOperand(operand["value"], operand["evidence_id"].strip(), operand["quote"]))
+    # Unsupported operations are kept as declared so verification can report them.
+    return CalculationSpec(operation.strip().lower(), tuple(parsed), result)
+
+
+def _parse_claims(raw: object) -> tuple[RawClaim, ...]:
+    if not isinstance(raw, list):
+        raise LLMOutputFormatError("LLM JSON 'claims' must be a list.")
+    claims: list[RawClaim] = []
+    for entry in raw:
+        if not isinstance(entry, dict) or not isinstance(entry.get("text"), str):
+            raise LLMOutputFormatError("Each claim must be an object with a string 'text'.")
+        claim_type = entry.get("claim_type")
+        claim_type = claim_type.strip().lower() if isinstance(claim_type, str) else claim_type
+        if claim_type not in CLAIM_TYPES:
+            raise LLMOutputFormatError(f"Claim 'claim_type' must be one of {list(CLAIM_TYPES)}.")
+        evidence_raw = entry.get("evidence", [])
+        if not isinstance(evidence_raw, list):
+            raise LLMOutputFormatError("A claim's 'evidence' must be a list.")
+        text = entry["text"].strip()
+        if not text:
+            continue
+        claims.append(
+            RawClaim(
+                text=text,
+                claim_type=claim_type,
+                evidence=tuple(_parse_quote_ref(item, "claims.evidence") for item in evidence_raw),
+                calculation=_parse_calculation(entry.get("calculation")),
+            )
+        )
+    return tuple(claims)
 
 
 class OpenAICompatibleLLMProvider:
@@ -494,7 +608,7 @@ class OpenAICompatibleLLMProvider:
         url = f"{self._base_url}/chat/completions"
         with httpx.Client(
             timeout=self._timeout_seconds,
-            transport=self._transport,
+            transport=guarded_transport(self._transport),
         ) as client:
             try:
                 response = client.post(url, headers=headers, json=payload)

@@ -496,8 +496,9 @@ def process_document(session: Session, document_id: str) -> DocumentProcessResul
         for emb_row in embedding_rows:
             session.add(emb_row)
 
+        # PDF table blocks share their page's locator, so pages are counted, not blocks.
         total_pages = (
-            len(normalized.blocks)
+            len({b.locator.page_number for b in normalized.blocks if isinstance(b.locator, PdfPageLocator)})
             if normalized.document_format is DocumentFormat.PDF
             else document.total_pages
         )

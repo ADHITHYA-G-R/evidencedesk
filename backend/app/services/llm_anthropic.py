@@ -18,6 +18,7 @@ import httpx
 from pydantic import SecretStr
 
 from app.core.config import Settings
+from app.core.external_requests import guarded_transport
 from app.services.llm import (
     GROUNDED_ANSWER_SCHEMA,
     LLMBillingError,
@@ -311,7 +312,7 @@ class AnthropicLLMProvider:
         """
         url = f"{self._base_url}{path}"
         attempt = 0
-        with httpx.Client(timeout=self._timeout(), transport=self._transport) as client:
+        with httpx.Client(timeout=self._timeout(), transport=guarded_transport(self._transport)) as client:
             while True:
                 attempt += 1
                 try:

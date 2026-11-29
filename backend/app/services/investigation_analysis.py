@@ -27,7 +27,12 @@ from typing import Any
 from sqlalchemy.orm import Session
 
 from app.core.config import settings
-from app.db.models.investigation import FINDING_CATEGORIES, FINDING_SEVERITIES, FINDING_STATUSES
+from app.db.models.investigation import (
+    FINDING_CATEGORIES,
+    FINDING_SEVERITIES,
+    FINDING_STATUSES,
+    NON_RISK_STATUSES,
+)
 from app.services.access import Principal
 from app.services.embeddings import EmbeddingProvider, build_embedding_provider
 from app.services.llm import (
@@ -41,6 +46,7 @@ from app.services.llm import (
     format_evidence_blocks,
     load_json_object,
 )
+from app.services.qa import locate_quote
 from app.services.retrieval import RetrievalMode, RetrievedEvidence, retrieve_evidence
 from app.services.retrieval.scope import resolve_retrieval_scope
 
@@ -49,6 +55,12 @@ ANALYSIS_PROBES: tuple[tuple[str, str], ...] = (
         "Approval status and authorization",
         "approved approval pending draft unapproved authorized authorization sign-off signed "
         "rejected deferred conditional board committee",
+    ),
+    (
+        # Counter-evidence: text that can qualify, excuse or resolve an apparent conflict.
+        "Exceptions, amendments and precedence",
+        "except exception unless notwithstanding override overrides prevails precedence amendment "
+        "amended supersedes superseded replaces revised version waiver carve-out",
     ),
     (
         "Dates, deadlines and effective periods",
@@ -104,11 +116,36 @@ COVERAGE_STATEMENT = (
 )
 
 
+RELATIONSHIP_FIELDS = (
+    # Would satisfying one statement necessarily violate the other? (Early completion: no.)
+    "statements_incompatible",
+    "same_subject",
+    "same_scope",
+    "effective_periods_overlap",
+    "both_operative",
+    "specific_exception_applies",
+    "superseded_or_amended",
+    "resolved_by_documents",
+)
+RELATIONSHIP_VALUES = ("yes", "no", "unclear", "not_applicable")
+_SEVERITY_ORDER = ("info", "low", "medium", "high", "critical")
+# Highest severity each status may carry; differences the documents explain are never risks.
+SEVERITY_CEILING = {
+    "confirmed_contradiction": "critical",
+    "potential_risk": "high",
+    "inference": "medium",
+    "evidence_gap": "medium",
+    "contractual_exception": "info",
+    "resolved_difference": "info",
+    "informational": "info",
+}
+
+
 @dataclass(frozen=True, slots=True)
 class EvidenceRef:
     evidence_id: str
     quote: str
-    status: str  # exact_match | normalized_whitespace_match
+    status: str  # exact_match | normalized_whitespace_match | normalized_typography_match
     char_start: int | None
     char_end: int | None
 
@@ -126,6 +163,8 @@ class VerifiedFinding:
     contradicting: list[EvidenceRef]
     verification_passed: bool
     warnings: list[str] = field(default_factory=list)
+    qualifying: list[EvidenceRef] = field(default_factory=list)
+    assessment: dict[str, Any] = field(default_factory=dict)
 
 
 @dataclass(frozen=True, slots=True)
@@ -239,24 +278,45 @@ def build_analysis_prompts(
         "9. Obligations and missing authorization: duties without an owner or deadline, actions "
         "taken without the approval a document requires, and referenced attachments or records "
         "that are not present.\n"
-        "10. Do not report a difference as a contradiction when the documents cover different "
-        "scopes, periods or roles and the passages do not show they conflict.\n"
+        "10. Before calling anything a contradiction, assess the relationship: would satisfying one "
+        "statement necessarily violate the other? same subject or "
+        "obligation? same scope (parties, roles, locations)? overlapping effective periods? are both "
+        "documents operative (approved and in force, not a proposal, draft or discussion)? does a "
+        "specific exception or carve-out govern the general rule? has one been amended or superseded, "
+        "or does a precedence clause decide it? does any conflict remain unresolved?\n"
+        "11. These are NOT contradictions: a specific contractual exception to a general rule; a "
+        "proposal, draft or deferred change next to the approved rule (report the approved rule as "
+        "authoritative); conditional obligations whose condition is not shown to be met; different "
+        "scopes or periods; completing work before a target or deadline date; a later document that "
+        "expressly supersedes an earlier one.\n"
         "\n"
         "FINDINGS\n"
-        "11. finding_status meanings:\n"
-        '   - "confirmed_contradiction": two passages state incompatible facts about the same thing; '
-        "you MUST give at least one supporting quote and one contradicting quote from different "
-        "passages.\n"
+        "12. finding_status meanings:\n"
+        '   - "confirmed_contradiction": two operative passages state incompatible facts about the same '
+        "subject, scope and period, no exception, amendment or precedence rule resolves it, and you give "
+        "at least one supporting and one contradicting quote from different passages.\n"
         '   - "potential_risk": the evidence suggests a risk but does not prove it.\n'
         '   - "inference": a reasoned interpretation that goes beyond what is literally stated.\n'
         '   - "evidence_gap": a passage refers to something (approval, attachment, record) that is not '
         "present in the supplied passages. Missing evidence is NOT proof that something did not happen.\n"
-        "12. Legal or regulatory points are indicators for qualified human review, never legal "
+        '   - "contractual_exception": a specific term deliberately departs from a general rule; '
+        "worth knowing, not a conflict.\n"
+        '   - "resolved_difference": documents differ but an amendment, supersession, approval record or '
+        "precedence clause in the passages resolves it.\n"
+        '   - "informational": a noteworthy fact with no risk (for example the approved rule where a '
+        "proposal was not adopted).\n"
+        '   Use severity "info" for contractual_exception, resolved_difference and informational.\n'
+        "13. Put exceptions, amendments, approvals, precedence clauses or dates that qualify a finding "
+        "in qualifying_evidence. If none exist in the passages, leave it empty; never invent "
+        "counter-evidence to appear balanced. contractual_exception and resolved_difference require "
+        "the exception, amendment or precedence clause itself quoted in qualifying_evidence.\n"
+        "14. One issue per finding; do not repeat the same issue under different titles.\n"
+        "15. Legal or regulatory points are indicators for qualified human review, never legal "
         "conclusions or statements of liability.\n"
-        "13. Uncertainty must say what is not known or what could change the finding.\n"
-        f"14. Report at most {max_findings} findings, most significant first. If nothing merits review, "
+        "16. Uncertainty must say what is not known or what could change the finding.\n"
+        f"17. Report at most {max_findings} findings, most significant first. If nothing merits review, "
         "return an empty findings list. Do not invent findings.\n"
-        "15. Do not claim the review is complete or exhaustive; use coverage_notes to say what the "
+        "18. Do not claim the review is complete or exhaustive; use coverage_notes to say what the "
         "passages did not allow you to assess.\n"
         "Return ONLY one JSON object:\n"
         "{\n"
@@ -269,6 +329,10 @@ def build_analysis_prompts(
         '      "explanation": string,\n'
         '      "supporting_evidence": [{"evidence_id": string, "quote": string}],\n'
         '      "contradicting_evidence": [{"evidence_id": string, "quote": string}],\n'
+        '      "qualifying_evidence": [{"evidence_id": string, "quote": string}],\n'
+        '      "relationship": {'
+        + ", ".join(f'"{name}": "yes"|"no"|"unclear"|"not_applicable"' for name in RELATIONSHIP_FIELDS)
+        + ', "rationale": string},\n'
         '      "uncertainty": string,\n'
         '      "recommended_action": string\n'
         "    }\n"
@@ -290,6 +354,16 @@ _EVIDENCE_REF_SCHEMA: dict[str, Any] = {
     "additionalProperties": False,
 }
 
+_RELATIONSHIP_SCHEMA: dict[str, Any] = {
+    "type": "object",
+    "properties": {
+        **{name: {"type": "string", "enum": list(RELATIONSHIP_VALUES)} for name in RELATIONSHIP_FIELDS},
+        "rationale": {"type": "string"},
+    },
+    "required": [*RELATIONSHIP_FIELDS, "rationale"],
+    "additionalProperties": False,
+}
+
 ANALYSIS_OUTPUT_SCHEMA: dict[str, Any] = {
     "type": "object",
     "properties": {
@@ -305,6 +379,8 @@ ANALYSIS_OUTPUT_SCHEMA: dict[str, Any] = {
                     "explanation": {"type": "string"},
                     "supporting_evidence": {"type": "array", "items": _EVIDENCE_REF_SCHEMA},
                     "contradicting_evidence": {"type": "array", "items": _EVIDENCE_REF_SCHEMA},
+                    "qualifying_evidence": {"type": "array", "items": _EVIDENCE_REF_SCHEMA},
+                    "relationship": _RELATIONSHIP_SCHEMA,
                     "uncertainty": {"type": "string"},
                     "recommended_action": {"type": "string"},
                 },
@@ -316,6 +392,8 @@ ANALYSIS_OUTPUT_SCHEMA: dict[str, Any] = {
                     "explanation",
                     "supporting_evidence",
                     "contradicting_evidence",
+                    "qualifying_evidence",
+                    "relationship",
                     "uncertainty",
                     "recommended_action",
                 ],
@@ -342,31 +420,76 @@ def _check_quote(
     target = evidence_by_id.get(eid)
     if target is None:
         return None, f"Evidence ID '{eid}' was not supplied to the model and was rejected."
-    pos = target.text.find(quote)
-    if pos >= 0:
-        return (
-            EvidenceRef(
-                evidence_id=eid,
-                quote=quote,
-                status="exact_match",
-                char_start=target.char_start + pos,
-                char_end=target.char_start + pos + len(quote),
-            ),
-            None,
-        )
-    normalized = _normalize_ws(quote)
-    if normalized and normalized in _normalize_ws(target.text):
-        return (
-            EvidenceRef(
-                evidence_id=eid,
-                quote=quote,
-                status="normalized_whitespace_match",
-                char_start=None,
-                char_end=None,
-            ),
-            None,
-        )
-    return None, f"A quote attributed to {eid} was not found verbatim in that passage and was rejected."
+    located = locate_quote(target.text, quote)
+    if located is None:
+        return None, f"A quote attributed to {eid} was not found verbatim in that passage and was rejected."
+    start, end, status = located
+    return (
+        EvidenceRef(
+            evidence_id=eid,
+            quote=quote,
+            status=status,
+            char_start=target.char_start + start,
+            char_end=target.char_start + end,
+        ),
+        None,
+    )
+
+
+def _parse_relationship(raw: Any) -> dict[str, str] | None:
+    if not isinstance(raw, dict):
+        return None
+    parsed: dict[str, str] = {}
+    for name in RELATIONSHIP_FIELDS:
+        value = raw.get(name)
+        value = value.strip().lower() if isinstance(value, str) else "unclear"
+        parsed[name] = value if value in RELATIONSHIP_VALUES else "unclear"
+    rationale = raw.get("rationale")
+    parsed["rationale"] = rationale.strip()[:1000] if isinstance(rationale, str) else ""
+    return parsed
+
+
+def classify_contradiction(relationship: dict[str, str] | None) -> tuple[str, str | None]:
+    """Status a proposed confirmed contradiction may keep, given its relationship assessment.
+
+    Returns ``(status, reason)``; ``reason`` is None when the contradiction stands.
+    """
+    if relationship is None:
+        return "potential_risk", "no relationship assessment was provided"
+    r = relationship
+    if r["specific_exception_applies"] == "yes":
+        return "contractual_exception", "a specific exception governs the general rule"
+    if r["superseded_or_amended"] == "yes" or r["resolved_by_documents"] == "yes":
+        return "resolved_difference", "an amendment, supersession or precedence rule resolves the difference"
+    if r["both_operative"] == "no":
+        return "informational", "one of the documents is not operative (for example a proposal or draft)"
+    if r["statements_incompatible"] == "no":
+        return "informational", "both statements can hold at once (for example completion before a target date)"
+    if "no" in (r["same_subject"], r["same_scope"], r["effective_periods_overlap"]):
+        return "informational", "the passages concern different subjects, scopes or periods"
+    required = ("statements_incompatible", "same_subject", "same_scope", "both_operative")
+    negatives = ("specific_exception_applies", "superseded_or_amended", "resolved_by_documents")
+    if any(r[name] != "yes" for name in required) or any(r[name] != "no" for name in negatives):
+        return "potential_risk", "the relationship assessment leaves the conflict unclear"
+    if r["effective_periods_overlap"] not in ("yes", "not_applicable"):
+        return "potential_risk", "it is unclear whether the effective periods overlap"
+    return "confirmed_contradiction", None
+
+
+def calibrate_severity(status: str, severity: str) -> str:
+    ceiling = SEVERITY_CEILING.get(status, "critical")
+    if status not in ("contractual_exception", "resolved_difference", "informational") and severity == "info":
+        return "low"
+    if _SEVERITY_ORDER.index(severity) > _SEVERITY_ORDER.index(ceiling):
+        return ceiling
+    return severity
+
+
+def _duplicate_key(finding: VerifiedFinding) -> tuple[str, frozenset[tuple[str, str]]]:
+    quotes = frozenset(
+        (ref.evidence_id, _normalize_ws(ref.quote).lower()) for ref in finding.supporting + finding.contradicting
+    )
+    return finding.finding_status, quotes
 
 
 def _text(value: Any, limit: int) -> str:
@@ -386,7 +509,12 @@ def verify_findings(
       (whitespace-normalized) in the cited passage, are discarded.
     * A finding with no verified supporting quote is rejected.
     * ``confirmed_contradiction`` requires a verified contradicting quote from a
-      different passage; otherwise it is downgraded to ``potential_risk``.
+      different passage; otherwise it is downgraded to ``potential_risk``. It also
+      requires a relationship assessment showing the same subject, scope and period,
+      both documents operative and nothing resolving it; otherwise it becomes a
+      contractual exception, resolved difference, informational note or potential risk.
+    * Severity is capped per status; explained differences are always ``info``.
+    * Findings citing exactly the same quotes with the same status are merged.
     * Numbers and reference codes in the title/explanation must appear in the
       cited passages; otherwise the finding is kept but marked unverified.
     * Evidence-gap and regulatory findings receive mandatory disclaimers.
@@ -436,6 +564,13 @@ def verify_findings(
                 contradicting.append(ref)
             elif problem:
                 warnings.append(problem)
+        qualifying: list[EvidenceRef] = []
+        for item in raw.get("qualifying_evidence") or []:
+            ref, problem = _check_quote(item, evidence_by_id)
+            if ref is not None:
+                qualifying.append(ref)
+            elif problem:
+                warnings.append(problem)
 
         if not supporting:
             rejected.append(
@@ -443,6 +578,10 @@ def verify_findings(
             )
             continue
 
+        relationship = _parse_relationship(raw.get("relationship"))
+        proposed_status, proposed_severity = status, severity
+        # Reclassification notes are not verification failures, so they are kept apart from warnings.
+        notes: list[str] = []
         if status == "confirmed_contradiction":
             supporting_chunks = {evidence_by_id[r.evidence_id].chunk_id for r in supporting}
             independent = [
@@ -454,8 +593,31 @@ def verify_findings(
                     "Downgraded from confirmed contradiction: no verified contradicting quote from a "
                     "separate passage."
                 )
+            else:
+                status, reason = classify_contradiction(relationship)
+                if reason:
+                    notes.append(f"Reclassified from confirmed contradiction to {status.replace('_', ' ')}: {reason}.")
+        elif status == "potential_risk" and contradicting and relationship is not None:
+            # Only a definite answer in the model's own assessment may lift a risk; unclear stays a risk.
+            downgraded, reason = classify_contradiction(relationship)
+            if downgraded in NON_RISK_STATUSES:
+                status = downgraded
+                notes.append(f"Reclassified from potential risk to {status.replace('_', ' ')}: {reason}.")
+        if status in ("contractual_exception", "resolved_difference") and not qualifying:
+            # The relationship assessment is model output and document text can steer it; lifting a
+            # risk needs the exception, amendment or precedence clause itself, quoted and verified.
+            notes.append(
+                f"Kept as a potential risk: classified as {status.replace('_', ' ')}, but no verified "
+                "qualifying quote shows the exception, amendment or precedence rule."
+            )
+            status = "potential_risk"
+        severity = calibrate_severity(status, severity)
+        if severity != proposed_severity:
+            label = status.replace("_", " ")
+            article = "an" if label[0] in "aeiou" else "a"
+            notes.append(f"Severity adjusted from {proposed_severity} to {severity} for {article} {label}.")
 
-        cited_texts = [evidence_by_id[r.evidence_id].text for r in supporting + contradicting]
+        cited_texts = [evidence_by_id[r.evidence_id].text for r in supporting + contradicting + qualifying]
         anchors = dict.fromkeys(_ANCHOR_RE.findall(f"{title} {explanation}"))
         unmatched = [a for a in anchors if not any(a in text for text in cited_texts)]
         verification_passed = not unmatched and not warnings
@@ -476,21 +638,31 @@ def verify_findings(
         if not recommended:
             recommended = "Review the cited passages and confirm with the responsible owner."
 
-        kept.append(
-            VerifiedFinding(
-                title=title,
-                category=category,
-                severity=severity,
-                finding_status=status,
-                explanation=explanation,
-                uncertainty=uncertainty,
-                recommended_action=recommended,
-                supporting=supporting,
-                contradicting=contradicting,
-                verification_passed=verification_passed,
-                warnings=list(dict.fromkeys(warnings)),
-            )
+        candidate = VerifiedFinding(
+            title=title,
+            category=category,
+            severity=severity,
+            finding_status=status,
+            explanation=explanation,
+            uncertainty=uncertainty,
+            recommended_action=recommended,
+            supporting=supporting,
+            contradicting=contradicting,
+            verification_passed=verification_passed,
+            warnings=list(dict.fromkeys(warnings)),
+            qualifying=qualifying,
+            assessment={
+                "relationship": relationship,
+                "proposed_status": proposed_status,
+                "proposed_severity": proposed_severity,
+                "classification_notes": notes,
+            },
         )
+        duplicate = next((f for f in kept if _duplicate_key(f) == _duplicate_key(candidate)), None)
+        if duplicate is not None:
+            rejected.append(f"Finding '{title}': duplicate of '{duplicate.title}' (same status and quotes); merged.")
+            continue
+        kept.append(candidate)
     return kept, rejected
 
 

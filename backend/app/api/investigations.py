@@ -150,9 +150,26 @@ def _finding_response(finding, views: list[SnapshotView], investigation_title: s
         review_note=finding.review_note,
         supporting_evidence=[_snapshot_response(v) for v in views if v.snapshot.role == "supporting"],
         contradicting_evidence=[_snapshot_response(v) for v in views if v.snapshot.role == "contradicting"],
+        qualifying_evidence=[_snapshot_response(v) for v in views if v.snapshot.role == "qualifying"],
+        assessment=loads_dict(finding.assessment_json),
         created_at=finding.created_at,
         updated_at=finding.updated_at,
     )
+
+
+def _visible_verification(raw_json: str | None, views: list[SnapshotView]) -> dict:
+    """Stored verification with document quotes removed unless the reader can still see that citation."""
+    verification = loads_dict(raw_json)
+    visible_labels = {v.snapshot.evidence_label for v in views if not v.redacted}
+    checks = verification.get("quote_checks")
+    if isinstance(checks, list):
+        verification["quote_checks"] = [
+            {**check, "quote": None}
+            if isinstance(check, dict) and check.get("evidence_id") not in visible_labels
+            else check
+            for check in checks
+        ]
+    return verification
 
 
 def _detail_response(detail: InvestigationDetail) -> InvestigationDetailResponse:
@@ -170,7 +187,9 @@ def _detail_response(detail: InvestigationDetail) -> InvestigationDetailResponse
             uncertainty=[str(u) for u in loads_list(entry.uncertainty_json)],
             warnings=[str(w) for w in loads_list(entry.warnings_json)],
             verification_passed=entry.verification_passed,
-            verification=loads_dict(entry.verification_json),
+            verification=_visible_verification(
+                entry.verification_json, detail.snapshots_by_entry.get(entry.id, [])
+            ),
             coverage=loads_dict(entry.coverage_json),
             retrieval_mode=entry.retrieval_mode,
             llm_provider=entry.llm_provider,
@@ -388,11 +407,17 @@ def list_findings_route(
     severity: str | None = Query(default=None),
     category: str | None = Query(default=None),
     review_status: str | None = Query(default=None),
+    finding_status: str | None = Query(default=None),
     database: Session = Depends(get_db),
     principal: Principal = Depends(get_current_principal),
 ) -> FindingListResponse:
     rows = list_findings(
-        database, principal, severity=severity, category=category, review_status=review_status
+        database,
+        principal,
+        severity=severity,
+        category=category,
+        review_status=review_status,
+        finding_status=finding_status,
     )
     findings = [_finding_response(f, views, inv.title) for f, inv, views in rows]
     return FindingListResponse(total=len(findings), findings=findings)
@@ -422,6 +447,16 @@ def investigation_report(
 ) -> InvestigationReportResponse:
     return _build_report(database, principal, investigation_id)
 
+
+_STATUS_TEXT = {
+    "confirmed_contradiction": "confirmed contradiction",
+    "potential_risk": "potential risk",
+    "inference": "inference / interpretation",
+    "evidence_gap": "evidence gap",
+    "contractual_exception": "contractual exception (not a conflict)",
+    "resolved_difference": "resolved difference",
+    "informational": "informational",
+}
 
 _AVAILABILITY_TEXT = {
     "current": "current",
@@ -476,6 +511,9 @@ def render_report_markdown(report: InvestigationReportResponse) -> str:
     out.append("| --- | --- |")
     for severity, count in report.finding_counts_by_severity.items():
         out.append(f"| {severity} | {count} |")
+    out += ["", "| Classification | Count |", "| --- | --- |"]
+    for finding_status, count in report.finding_counts_by_status.items():
+        out.append(f"| {_STATUS_TEXT.get(finding_status, finding_status)} | {count} |")
     out.append("")
     out += ["## Findings", ""]
     if not inv.findings:
@@ -486,8 +524,9 @@ def render_report_markdown(report: InvestigationReportResponse) -> str:
             "",
             f"- Category: {finding.category}",
             f"- Severity: {finding.severity}",
-            f"- Status: {finding.finding_status}",
-            f"- Review: {finding.review_status}",
+            f"- Classification: {_STATUS_TEXT.get(finding.finding_status, finding.finding_status)}",
+            f"- Review: {finding.review_status}"
+            + (f" ({_md_escape(finding.review_note)})" if finding.review_note else ""),
             f"- Automated verification: {'passed' if finding.verification_passed else 'flagged'}",
             "",
             _md_escape(finding.explanation),
@@ -496,10 +535,18 @@ def render_report_markdown(report: InvestigationReportResponse) -> str:
         if finding.uncertainty:
             out += [f"**Uncertainty:** {_md_escape(finding.uncertainty)}", ""]
         out += [f"**Recommended action:** {_md_escape(finding.recommended_action)}", ""]
+        relationship = finding.assessment.get("relationship") if isinstance(finding.assessment, dict) else None
+        if isinstance(relationship, dict) and relationship.get("rationale"):
+            out += [f"**Relationship assessment:** {_md_escape(str(relationship['rationale']))}", ""]
+        notes = finding.assessment.get("classification_notes") if isinstance(finding.assessment, dict) else None
+        if isinstance(notes, list) and notes:
+            out += ["Classification notes:", ""] + [f"- {_md_escape(str(n))}" for n in notes] + [""]
         if finding.supporting_evidence:
             out += ["Supporting evidence:", ""] + _md_evidence(finding.supporting_evidence) + [""]
         if finding.contradicting_evidence:
             out += ["Contradicting evidence:", ""] + _md_evidence(finding.contradicting_evidence) + [""]
+        if finding.qualifying_evidence:
+            out += ["Qualifying evidence:", ""] + _md_evidence(finding.qualifying_evidence) + [""]
         if finding.warnings:
             out += ["Verification warnings:", ""] + [f"- {_md_escape(w)}" for w in finding.warnings] + [""]
     out += ["## Questions and answers", ""]

@@ -13,13 +13,14 @@ export const CATEGORY_LABELS: Record<string, string> = {
   financial_anomaly: "Financial anomaly",
 };
 
-export const SEVERITY_ORDER: FindingSeverity[] = ["critical", "high", "medium", "low"];
+export const SEVERITY_ORDER: FindingSeverity[] = ["critical", "high", "medium", "low", "info"];
 
 export const SEVERITY_LABELS: Record<FindingSeverity, string> = {
   critical: "Critical",
   high: "High",
   medium: "Medium",
   low: "Low",
+  info: "Info",
 };
 
 export const FINDING_STATUS_LABELS: Record<FindingStatus, string> = {
@@ -27,13 +28,64 @@ export const FINDING_STATUS_LABELS: Record<FindingStatus, string> = {
   potential_risk: "Potential risk",
   inference: "Inference",
   evidence_gap: "Evidence gap",
+  contractual_exception: "Contractual exception",
+  resolved_difference: "Resolved difference",
+  informational: "Informational",
 };
 
 export const FINDING_STATUS_HELP: Record<FindingStatus, string> = {
-  confirmed_contradiction: "Two verified passages state incompatible facts.",
+  confirmed_contradiction:
+    "Verified passages state incompatible facts about the same subject, scope and period, and nothing in the documents resolves it.",
   potential_risk: "The evidence suggests a risk but does not prove it.",
   inference: "An interpretation that goes beyond what the passages literally state.",
   evidence_gap: "Something referenced in the documents was not found in the analysed passages. Absence is not proof.",
+  contractual_exception: "A specific term deliberately departs from a general rule. Worth knowing; not a conflict.",
+  resolved_difference: "The documents differ, but a quoted amendment, supersession or precedence clause resolves it.",
+  informational: "A noteworthy fact with no risk, for example the approved rule next to a proposal that was not adopted.",
+};
+
+/** Not risks: never styled or counted as one. */
+export const NON_RISK_STATUSES: ReadonlySet<FindingStatus> = new Set([
+  "contractual_exception",
+  "resolved_difference",
+  "informational",
+]);
+
+export const RELATIONSHIP_LABELS: Record<string, string> = {
+  statements_incompatible: "Statements incompatible",
+  same_subject: "Same subject",
+  same_scope: "Same scope",
+  effective_periods_overlap: "Effective periods overlap",
+  both_operative: "Both operative (not drafts or proposals)",
+  specific_exception_applies: "Specific exception applies",
+  superseded_or_amended: "Superseded or amended",
+  resolved_by_documents: "Resolved by the documents",
+};
+
+export const CLAIM_TYPE_LABELS: Record<string, string> = {
+  documented_fact: "Documented fact",
+  inference: "Inference",
+  derived_calculation: "Calculation",
+  uncertainty: "Uncertainty",
+  missing_evidence: "Missing evidence",
+  unclassified: "Claim",
+};
+
+/** Deterministic check outcomes; none of them is semantic entailment. */
+export const CLAIM_STATUS_LABELS: Record<string, string> = {
+  quote_verified: "Quote verified",
+  calculation_verified: "Calculation verified",
+  inference_declared: "Labelled inference",
+  gap_statement: "Gap statement",
+  verdict: "Verdict",
+  heuristic_overlap: "Overlaps cited text",
+  unsupported: "Unsupported",
+  invalid_evidence: "Invalid evidence ID",
+  irrelevant_evidence: "Cited text not relevant",
+  polarity_conflict: "Contradicts its quote",
+  calculation_failed: "Calculation failed",
+  anchor_not_found: "Value not in cited text",
+  heuristic_no_overlap: "No overlap with cited text",
 };
 
 export const REVIEW_LABELS: Record<ReviewStatus, string> = {

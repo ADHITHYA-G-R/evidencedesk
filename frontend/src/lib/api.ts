@@ -192,7 +192,7 @@ export const api = {
       { method: "PATCH", body: { review_status, review_note: review_note || null } },
     ),
   listFindings: (
-    filters: { severity?: string; category?: string; review_status?: string },
+    filters: { severity?: string; category?: string; review_status?: string; finding_status?: string },
     signal?: AbortSignal,
   ) => request<FindingList>("/findings", { query: filters, signal }),
   report: (id: string, signal?: AbortSignal) =>

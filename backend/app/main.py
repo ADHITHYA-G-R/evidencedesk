@@ -1,5 +1,6 @@
 """FastAPI application entry point."""
 
+import logging
 from contextlib import asynccontextmanager
 from collections.abc import AsyncIterator
 
@@ -24,7 +25,22 @@ async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
     tables or runs migrations; apply those explicitly with Alembic.
     """
     initialize_database()
+    _log_configuration_problems()
     yield
+
+
+def _log_configuration_problems() -> None:
+    from app.core.config_diagnostics import diagnose
+
+    logger = logging.getLogger("evidencedesk.config")
+    try:
+        findings = diagnose(settings)
+    except Exception:  # noqa: BLE001 - diagnostics must never block startup
+        logger.exception("Configuration diagnostics failed.")
+        return
+    for finding in findings:
+        if finding.level in ("error", "warning"):
+            logger.warning("Configuration %s: %s", finding.level, finding.message)
 
 
 app = FastAPI(

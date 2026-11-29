@@ -141,7 +141,7 @@ def search_lexical_fts5(
           AND d.provenance_version IS NOT NULL
           AND c.locator_json IS NOT NULL
           AND d.id IN :scoped_ids
-        ORDER BY bm25_raw ASC, d.id ASC, c.chunk_index ASC
+        ORDER BY bm25_raw ASC, d.filename ASC, c.chunk_index ASC, c.text ASC, c.id ASC
         LIMIT :limit
         """
     ).bindparams(bindparam("scoped_ids", expanding=True))
@@ -155,6 +155,9 @@ def search_lexical_fts5(
         },
     ).fetchall()
 
+    rows = sorted(
+        rows, key=lambda row: (row.bm25_raw, row.filename, row.chunk_index, row.text, row.id)
+    )
     results: list[RetrievedEvidence] = []
     for rank, row in enumerate(rows, start=1):
         score = max(0.0, float(-row.bm25_raw))

@@ -15,7 +15,7 @@ import sys
 from dataclasses import dataclass
 from pathlib import Path
 
-import fitz
+import pymupdf
 
 SCRIPT_DIR = Path(__file__).resolve().parent
 BACKEND_DIR = SCRIPT_DIR.parent
@@ -118,7 +118,7 @@ def build_page_two_source_text() -> str:
 
 def build_stress_pdf_bytes(page_one_text: str, page_two_text: str) -> bytes:
     """Create an in-memory multi-page PDF containing the stress content."""
-    document = fitz.open()
+    document = pymupdf.open()
     try:
         height = 2000.0
         page_one = None
@@ -126,13 +126,13 @@ def build_stress_pdf_bytes(page_one_text: str, page_two_text: str) -> bytes:
             if page_one is not None:
                 document.delete_page(0)
             page_one = document.new_page(width=595.0, height=height)
-            rect = fitz.Rect(40.0, 40.0, 555.0, height - 40.0)
+            rect = pymupdf.Rect(40.0, 40.0, 555.0, height - 40.0)
             residual = page_one.insert_textbox(
                 rect,
                 page_one_text,
                 fontsize=8.0,
                 fontname="helv",
-                align=fitz.TEXT_ALIGN_LEFT,
+                align=pymupdf.TEXT_ALIGN_LEFT,
             )
             if residual >= 0:
                 break
@@ -144,11 +144,11 @@ def build_stress_pdf_bytes(page_one_text: str, page_two_text: str) -> bytes:
 
         page_two = document.new_page(width=595.0, height=842.0)
         page_two.insert_textbox(
-            fitz.Rect(40.0, 40.0, 555.0, 802.0),
+            pymupdf.Rect(40.0, 40.0, 555.0, 802.0),
             page_two_text,
             fontsize=11.0,
             fontname="helv",
-            align=fitz.TEXT_ALIGN_LEFT,
+            align=pymupdf.TEXT_ALIGN_LEFT,
         )
         return document.tobytes()
     finally:

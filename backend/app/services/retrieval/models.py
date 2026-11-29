@@ -39,6 +39,15 @@ class RetrievedEvidence:
     rrf_score: float
 
 
+def evidence_tie_break_key(evidence: RetrievedEvidence) -> tuple[str, int, str, str]:
+    """Total order for evidence with equal scores, derived from document content.
+
+    Document and chunk IDs are random per ingestion, so they must not decide the
+    order of tied results; the chunk ID only separates byte-identical duplicates.
+    """
+    return (evidence.filename, evidence.chunk_index, evidence.text, evidence.chunk_id)
+
+
 @dataclass(frozen=True, slots=True)
 class RetrievalResult:
     """Full output of a scoped retrieval query."""

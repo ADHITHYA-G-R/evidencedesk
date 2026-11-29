@@ -12,7 +12,7 @@ import sys
 from importlib import metadata
 from pathlib import Path
 
-import fitz
+import pymupdf
 import pytest
 
 from app.services import pdf_extraction
@@ -41,7 +41,7 @@ SAMPLE_PDFS = sorted(SAMPLE_DOCUMENTS.glob("*.pdf"))
 
 
 def _make_pdf(page_texts: list[str | None]) -> bytes:
-    document = fitz.open()
+    document = pymupdf.open()
     try:
         for text_value in page_texts:
             page = document.new_page()
@@ -53,12 +53,12 @@ def _make_pdf(page_texts: list[str | None]) -> bytes:
 
 
 def _make_password_protected_pdf() -> bytes:
-    document = fitz.open()
+    document = pymupdf.open()
     try:
         page = document.new_page()
         page.insert_text((72, 72), "Confidential content")
         return document.tobytes(
-            encryption=fitz.PDF_ENCRYPT_AES_256, user_pw="secret", owner_pw="owner"
+            encryption=pymupdf.PDF_ENCRYPT_AES_256, user_pw="secret", owner_pw="owner"
         )
     finally:
         document.close()
@@ -122,12 +122,14 @@ def test_adapter_matches_existing_extraction_page_for_page(
     existing = extract_text_from_pdf(data)
     normalized = extractor.extract(data)
 
-    assert len(normalized.blocks) == existing.total_pages == len(existing.pages)
-    assert [b.locator.page_number for b in normalized.blocks] == [  # type: ignore[attr-defined]
+    # Page text blocks are unchanged; table blocks (version 2) are added after their page.
+    text_blocks = [b for b in normalized.blocks if b.content_type is BlockContentType.TEXT]
+    assert [b.index for b in normalized.blocks] == list(range(len(normalized.blocks)))
+    assert len(text_blocks) == existing.total_pages == len(existing.pages)
+    assert [b.locator.page_number for b in text_blocks] == [  # type: ignore[attr-defined]
         page.page_number for page in existing.pages
     ]
-    for position, (page, block) in enumerate(zip(existing.pages, normalized.blocks, strict=True)):
-        assert block.index == position
+    for page, block in zip(existing.pages, text_blocks, strict=True):
         assert block.locator == PdfPageLocator(page_number=page.page_number)
         assert block.text == page.text  # byte-for-byte, no stripping or decoration
         assert block.has_text == page.has_text
@@ -142,9 +144,9 @@ def test_adapter_uses_the_existing_function_and_not_a_second_parser(
     calls: list[bytes] = []
     original = pdf_module.extract_text_from_pdf
 
-    def spy(data: bytes):  # type: ignore[no-untyped-def]
+    def spy(data: bytes, **kwargs):  # type: ignore[no-untyped-def]
         calls.append(data)
-        return original(data)
+        return original(data, **kwargs)
 
     monkeypatch.setattr(pdf_module, "extract_text_from_pdf", spy)
     data = _make_pdf(["delegated"])
@@ -158,7 +160,7 @@ def test_text_is_exactly_what_pymupdf_reports_for_each_page(
     extractor: PdfDocumentExtractor,
 ) -> None:
     data = _make_pdf(["First \u00e9", None, "Third\nline two"])
-    document = fitz.open(stream=data, filetype="pdf")
+    document = pymupdf.open(stream=data, filetype="pdf")
     try:
         expected = [document.load_page(i).get_text("text") for i in range(document.page_count)]
     finally:
@@ -238,7 +240,7 @@ def test_result_metadata_and_extractor_identity(extractor: PdfDocumentExtractor)
     assert result.mime_type == "application/pdf"
     assert result.extractor == extractor.identity
     assert result.extractor.name == "pdf-native-text"
-    assert result.extractor.version == pdf_module.PDF_NATIVE_TEXT_STRATEGY_VERSION == "1"
+    assert result.extractor.version == pdf_module.PDF_NATIVE_TEXT_STRATEGY_VERSION == "2"
     assert result.extractor.engine == "PyMuPDF"
     # The engine version is read from the installed distribution, not hard-coded.
     assert result.extractor.engine_version == metadata.version("PyMuPDF")
@@ -288,7 +290,7 @@ def test_a_valid_pdf_without_pages_raises_the_normalized_error_with_the_same_mes
     extractor: PdfDocumentExtractor,
 ) -> None:
     data = _make_zero_page_pdf()
-    with fitz.open(stream=data, filetype="pdf") as document:  # the fixture really is a PDF
+    with pymupdf.open(stream=data, filetype="pdf") as document:  # the fixture really is a PDF
         assert document.page_count == 0
     original = _existing_failure(data)
     assert str(original) == "The uploaded PDF contains no pages."
@@ -320,7 +322,7 @@ def test_password_protected_pdf_raises_the_normalized_error(
 def test_unexpected_parser_failure_becomes_a_generic_extraction_error_without_leaking_detail(
     monkeypatch: pytest.MonkeyPatch, extractor: PdfDocumentExtractor
 ) -> None:
-    def explode(_data: bytes):  # type: ignore[no-untyped-def]
+    def explode(_data: bytes, **_kwargs):  # type: ignore[no-untyped-def]
         raise RuntimeError("secret page content: salary 100000")
 
     monkeypatch.setattr(pdf_module, "extract_text_from_pdf", explode)
@@ -338,7 +340,7 @@ def test_memory_error_is_never_reported_as_a_document_problem(
 ) -> None:
     failure = MemoryError()
 
-    def exhausted(_data: bytes):  # type: ignore[no-untyped-def]
+    def exhausted(_data: bytes, **_kwargs):  # type: ignore[no-untyped-def]
         raise failure
 
     monkeypatch.setattr(pdf_module, "extract_text_from_pdf", exhausted)
@@ -353,7 +355,7 @@ def test_memory_error_is_never_reported_as_a_document_problem(
 def test_memory_error_while_opening_is_not_mistaken_for_an_invalid_pdf(
     monkeypatch: pytest.MonkeyPatch, extractor: PdfDocumentExtractor
 ) -> None:
-    """``extract_text_from_pdf`` turns *any* ``fitz.open`` failure into ``InvalidPdfError``.
+    """``extract_text_from_pdf`` turns *any* ``pymupdf.open`` failure into ``InvalidPdfError``.
 
     The adapter must look at the cause so that resource exhaustion keeps its type.
     """
@@ -362,7 +364,7 @@ def test_memory_error_while_opening_is_not_mistaken_for_an_invalid_pdf(
     def exhausted(*_args: object, **_kwargs: object):  # type: ignore[no-untyped-def]
         raise failure
 
-    monkeypatch.setattr(pdf_extraction.fitz, "open", exhausted)
+    monkeypatch.setattr(pdf_extraction.pymupdf, "open", exhausted)
     with pytest.raises(InvalidPdfError) as original:  # the existing function's behaviour
         extract_text_from_pdf(b"%PDF-1.7 anything")
     assert original.value.__cause__ is failure
@@ -378,7 +380,7 @@ def test_a_failed_open_for_another_reason_is_still_an_invalid_document(
     def refuse(*_args: object, **_kwargs: object):  # type: ignore[no-untyped-def]
         raise RuntimeError("parser detail: salary 100000")
 
-    monkeypatch.setattr(pdf_extraction.fitz, "open", refuse)
+    monkeypatch.setattr(pdf_extraction.pymupdf, "open", refuse)
 
     with pytest.raises(InvalidDocumentError) as excinfo:
         extractor.extract(b"%PDF-1.7 anything")

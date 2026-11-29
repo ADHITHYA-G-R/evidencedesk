@@ -38,11 +38,25 @@ FINDING_CATEGORIES = (
     "operational_anomaly",
     "financial_anomaly",
 )
-FINDING_SEVERITIES = ("low", "medium", "high", "critical")
-FINDING_STATUSES = ("confirmed_contradiction", "potential_risk", "inference", "evidence_gap")
+FINDING_SEVERITIES = ("info", "low", "medium", "high", "critical")
+FINDING_STATUSES = (
+    "confirmed_contradiction",
+    "potential_risk",
+    "inference",
+    "evidence_gap",
+    "contractual_exception",
+    "resolved_difference",
+    "informational",
+)
+# Statuses that describe a difference the documents themselves explain; never actionable risks.
+NON_RISK_STATUSES = ("contractual_exception", "resolved_difference", "informational")
 REVIEW_STATUSES = ("open", "acknowledged", "dismissed")
 ENTRY_KINDS = ("question", "analysis")
-SNAPSHOT_ROLES = ("citation", "supporting", "contradicting")
+SNAPSHOT_ROLES = ("citation", "supporting", "contradicting", "qualifying")
+
+
+def _sql_in(values: tuple[str, ...]) -> str:
+    return ", ".join(f"'{value}'" for value in values)
 
 
 class Investigation(Base):
@@ -99,11 +113,11 @@ class InvestigationFinding(Base):
     __tablename__ = "investigation_findings"
     __table_args__ = (
         CheckConstraint(
-            "severity IN ('low', 'medium', 'high', 'critical')",
+            f"severity IN ({_sql_in(FINDING_SEVERITIES)})",
             name="ck_investigation_findings_severity",
         ),
         CheckConstraint(
-            "finding_status IN ('confirmed_contradiction', 'potential_risk', 'inference', 'evidence_gap')",
+            f"finding_status IN ({_sql_in(FINDING_STATUSES)})",
             name="ck_investigation_findings_status",
         ),
         CheckConstraint(
@@ -131,6 +145,8 @@ class InvestigationFinding(Base):
     warnings_json: Mapped[str] = mapped_column(Text, nullable=False, default="[]")
     review_status: Mapped[str] = mapped_column(String(16), nullable=False, default="open")
     review_note: Mapped[str | None] = mapped_column(Text, nullable=True)
+    # Structured relationship assessment behind the classification; '{}' for older findings.
+    assessment_json: Mapped[str] = mapped_column(Text, nullable=False, default="{}")
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), nullable=False, server_default=func.now()
     )
@@ -142,9 +158,7 @@ class InvestigationFinding(Base):
 class EvidenceSnapshot(Base):
     __tablename__ = "evidence_snapshots"
     __table_args__ = (
-        CheckConstraint(
-            "role IN ('citation', 'supporting', 'contradicting')", name="ck_evidence_snapshots_role"
-        ),
+        CheckConstraint(f"role IN ({_sql_in(SNAPSHOT_ROLES)})", name="ck_evidence_snapshots_role"),
         Index("ix_evidence_snapshots_investigation", "investigation_id"),
         Index("ix_evidence_snapshots_entry", "entry_id"),
         Index("ix_evidence_snapshots_finding", "finding_id"),

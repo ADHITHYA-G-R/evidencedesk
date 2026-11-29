@@ -8,6 +8,7 @@ import { useState } from "react";
 import { SnapshotCard } from "@/components/evidence";
 import { FindingCard } from "@/components/finding-card";
 import { Button, Notice, Spinner, Tag } from "@/components/ui";
+import { VerificationSummaryLine, VerificationTag } from "@/components/verification";
 import { api } from "@/lib/api";
 import {
   ANSWER_STATUS_LABELS,
@@ -15,6 +16,7 @@ import {
   errorMessage,
   FINDING_STATUS_LABELS,
   formatDateTime,
+  NON_RISK_STATUSES,
   SEVERITY_LABELS,
   SEVERITY_ORDER,
   STATUS_LABELS,
@@ -112,12 +114,15 @@ export default function ReportPage() {
             </table>
           </div>
           <div>
-            <h2 className="text-sm font-semibold uppercase tracking-[0.06em] text-ink-soft">Findings by status</h2>
+            <h2 className="text-sm font-semibold uppercase tracking-[0.06em] text-ink-soft">Findings by classification</h2>
             <table className="mt-2 w-full text-sm">
               <tbody className="divide-y divide-line">
                 {(Object.keys(FINDING_STATUS_LABELS) as FindingStatus[]).map((s) => (
                   <tr key={s}>
-                    <td className="py-1.5">{FINDING_STATUS_LABELS[s]}</td>
+                    <td className="py-1.5">
+                      {FINDING_STATUS_LABELS[s]}
+                      {NON_RISK_STATUSES.has(s) ? <span className="text-muted"> (not a risk)</span> : null}
+                    </td>
                     <td className="tabular py-1.5 text-right">{data.finding_counts_by_status[s] ?? 0}</td>
                   </tr>
                 ))}
@@ -184,9 +189,10 @@ export default function ReportPage() {
               </p>
               <div className="flex flex-wrap gap-2">
                 {q.answer_status ? <Tag>{ANSWER_STATUS_LABELS[q.answer_status] ?? q.answer_status}</Tag> : null}
-                <Tag tone={q.verification_passed ? "ok" : "warning"}>{q.verification_passed ? "Citations verified" : "Partially verified"}</Tag>
+                <VerificationTag entry={q} />
               </div>
               <p className="whitespace-pre-line text-sm leading-relaxed">{q.answer}</p>
+              <VerificationSummaryLine entry={q} />
               {q.uncertainty.length ? (
                 <div className="text-xs text-ink-soft">
                   <p className="font-medium uppercase tracking-[0.05em] text-muted">Uncertainty and gaps</p>

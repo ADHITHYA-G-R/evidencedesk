@@ -14,6 +14,11 @@ global settings and the runtime engine as a side effect of being imported:
    reaches ``Settings()`` normally.
 3. The runtime database URL is pointed at an empty temporary guard database,
    so code that forgets a test override can never reach the live database.
+4. External model access is denied by default, in this process and in every
+   subprocess that inherits its environment: ``EVIDENCEDESK_ENV_FILE=none``
+   stops the project ``.env`` (which may hold a real provider key) from being
+   read, and ``EVIDENCEDESK_BLOCK_PAID_REQUESTS=1`` makes provider HTTP clients
+   fail before sending. Tests that need a provider inject a mock transport.
 """
 
 from __future__ import annotations
@@ -61,6 +66,11 @@ APPLICATION_ENVIRONMENT_NAMES = (
     "LLM_TEMPERATURE",
     "LLM_MAX_OUTPUT_TOKENS",
     "LLM_MAX_CONTEXT_CHUNKS",
+    "QA_CONTEXT_STRATEGY",
+    "QA_CONTEXT_MIN_PASSAGES",
+    "QA_CONTEXT_TOKEN_BUDGET",
+    "QA_CONTEXT_RELATIVE_FLOOR",
+    "QA_CONTEXT_SEMANTIC_MARGIN",
     "LLM_MAX_RETRIES",
     "LLM_RETRY_MAX_WAIT_SECONDS",
     "ANTHROPIC_BASE_URL",
@@ -95,6 +105,8 @@ _clear_application_environment()
 _TEST_DATABASE_DIRECTORY = Path(tempfile.mkdtemp(prefix="evidencedesk-tests-"))
 _TEST_RUNTIME_DATABASE_PATH = _TEST_DATABASE_DIRECTORY / "runtime-guard.db"
 os.environ["EVIDENCEDESK_DATABASE_URL"] = f"sqlite:///{_TEST_RUNTIME_DATABASE_PATH}"
+os.environ["EVIDENCEDESK_ENV_FILE"] = "none"
+os.environ["EVIDENCEDESK_BLOCK_PAID_REQUESTS"] = "1"
 
 from pydantic_settings import BaseSettings  # noqa: E402
 

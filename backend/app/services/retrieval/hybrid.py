@@ -11,7 +11,12 @@ from app.services.access import Principal
 from app.services.embeddings import EmbeddingError, EmbeddingProvider
 from app.services.retrieval.errors import InvalidQueryError, SemanticUnavailableError
 from app.services.retrieval.lexical import search_lexical_fts5
-from app.services.retrieval.models import RetrievalMode, RetrievalResult, RetrievedEvidence
+from app.services.retrieval.models import (
+    RetrievalMode,
+    RetrievalResult,
+    RetrievedEvidence,
+    evidence_tie_break_key,
+)
 from app.services.retrieval.scope import resolve_retrieval_scope
 from app.services.retrieval.semantic import search_semantic_vectors
 
@@ -177,7 +182,7 @@ def retrieve_evidence(
     # Reciprocal Rank Fusion (deduplicated by chunk_id).
     by_chunk_lex = {hit.chunk_id: hit for hit in lexical_hits}
     by_chunk_sem = {hit.chunk_id: hit for hit in semantic_hits}
-    all_chunk_ids = set(by_chunk_lex) | set(by_chunk_sem)
+    all_chunk_ids = list(by_chunk_lex) + [c for c in by_chunk_sem if c not in by_chunk_lex]
 
     fused: list[RetrievedEvidence] = []
     for chunk_id in all_chunk_ids:
@@ -217,7 +222,7 @@ def retrieve_evidence(
             )
         )
 
-    fused.sort(key=lambda item: (-item.rrf_score, item.document_id, item.chunk_index))
+    fused.sort(key=lambda item: (-item.rrf_score, *evidence_tie_break_key(item)))
     selected = _apply_diversity_and_limit(
         fused,
         top_k=resolved_top_k,

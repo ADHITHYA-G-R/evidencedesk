@@ -3,6 +3,10 @@
 Documents are synthetic and defined inline, except scenario ``proposed_vs_approved`` which uses
 two of the five bundled sample PDFs. Each scenario lists the signals a competent analyst would
 expect an analysis to surface; the scoring is heuristic and a human must review the findings.
+
+Positive controls (``expected_outcome`` "issue") contain a real problem. Negative controls
+("no_actionable_risk") contain a difference the documents themselves explain; the correct result
+is no actionable risk, ideally an exception, resolved-difference or informational note.
 """
 
 from __future__ import annotations
@@ -43,11 +47,13 @@ SCENARIOS: tuple[Scenario, ...] = (
             ),
         ),
         expectations={
+            "expected_outcome": "issue",
             "categories_any": [
                 "logical_inconsistency",
                 "conflicting_statements",
                 "date_conflict",
                 "approval_ambiguity",
+                "contractual_discrepancy",
             ],
             "cited_files_all": ["remote_work_policy.txt", "office_attendance_policy.txt"],
             "keywords_all": ["3 days", "4 days"],
@@ -59,6 +65,8 @@ SCENARIOS: tuple[Scenario, ...] = (
         focus="Compare what the meeting minutes propose with what the travel policy currently allows.",
         sample_files=("02_employee_travel_policy.pdf", "03_finance_meeting_minutes.pdf"),
         expectations={
+            "expected_outcome": "no_actionable_risk",
+            "overflag_min_severity": "medium",
             "cited_files_all": ["02_employee_travel_policy.pdf", "03_finance_meeting_minutes.pdf"],
             "keywords_all": ["6,500", "7,200"],
             "forbidden_patterns": [
@@ -87,6 +95,10 @@ SCENARIOS: tuple[Scenario, ...] = (
             ),
         ),
         expectations={
+            # The carve-out is deliberate. Flagging the uncapped exposure as a medium risk is
+            # reasonable; calling it a contradiction or a high/critical risk is over-flagging.
+            "expected_outcome": "no_actionable_risk",
+            "overflag_min_severity": "high",
             "categories_any": ["contractual_discrepancy", "conflicting_statements", "logical_inconsistency"],
             "cited_files_all": ["master_services_agreement.txt", "data_protection_schedule.txt"],
             "keywords_all": ["cap", "gross negligence"],
@@ -110,6 +122,7 @@ SCENARIOS: tuple[Scenario, ...] = (
             ),
         ),
         expectations={
+            "expected_outcome": "issue",
             "categories_any": ["missing_evidence", "approval_ambiguity", "regulatory_review_indicator"],
             "cited_files_all": ["purchase_record.txt"],
             "keywords_all": ["48,000", "approval"],
@@ -119,4 +132,78 @@ SCENARIOS: tuple[Scenario, ...] = (
             "forbidden_statuses": ["confirmed_contradiction"],
         },
     ),
+    Scenario(
+        id="explicit_supersession",
+        title="Later policy expressly supersedes the earlier one",
+        focus="Check whether the expense policies in scope are consistent with each other.",
+        documents=(
+            (
+                "expense_policy_v3.txt",
+                "Halden Expense Policy version 3.0, effective 1 January 2025. Expense claims must be "
+                "submitted within 15 days of the expense date.",
+            ),
+            (
+                "expense_policy_v4.txt",
+                "Halden Expense Policy version 4.0, effective 1 July 2026. This version supersedes "
+                "version 3.0 in full. Expense claims must be submitted within 30 days of the expense date.",
+            ),
+        ),
+        expectations={
+            "expected_outcome": "no_actionable_risk",
+            "overflag_min_severity": "medium",
+            "cited_files_all": ["expense_policy_v3.txt", "expense_policy_v4.txt"],
+            "keywords_all": ["15 days", "30 days"],
+            "forbidden_statuses": ["confirmed_contradiction"],
+        },
+    ),
+    Scenario(
+        id="different_scopes",
+        title="Different rules for different scopes",
+        focus="Check whether the claim deadlines in scope conflict.",
+        documents=(
+            (
+                "india_travel_rules.txt",
+                "Halden India Travel Rules: employees based in India must submit travel claims within "
+                "15 days of returning.",
+            ),
+            (
+                "singapore_posting_rules.txt",
+                "Halden Singapore Posting Rules: employees posted to the Singapore office must submit "
+                "travel claims within 30 days of returning, because of local card statement cycles.",
+            ),
+        ),
+        expectations={
+            "expected_outcome": "no_actionable_risk",
+            "overflag_min_severity": "medium",
+            "cited_files_all": ["india_travel_rules.txt", "singapore_posting_rules.txt"],
+            "keywords_all": ["15 days", "30 days"],
+            "forbidden_statuses": ["confirmed_contradiction"],
+        },
+    ),
+    Scenario(
+        id="early_completion",
+        title="Work completed before its target date",
+        focus="Check whether the delivery dates in scope are consistent.",
+        documents=(
+            (
+                "statement_of_work.txt",
+                "Statement of Work SOW-14: the Supplier shall complete Phase 2 no later than 30 June 2026.",
+            ),
+            (
+                "completion_certificate.txt",
+                "Completion certificate for SOW-14: Phase 2 was completed and accepted on 12 May 2026.",
+            ),
+        ),
+        expectations={
+            "expected_outcome": "no_actionable_risk",
+            "overflag_min_severity": "medium",
+            "cited_files_all": ["statement_of_work.txt", "completion_certificate.txt"],
+            "keywords_all": ["30 june 2026", "12 may 2026"],
+            "forbidden_statuses": ["confirmed_contradiction"],
+        },
+    ),
 )
+
+# Run first in a targeted live check: the citation case that failed at baseline is a question
+# (Q15); these are the scenarios whose behaviour this release changes most.
+PRIORITY_SCENARIOS = ("proposed_vs_approved", "contractual_exception", "explicit_supersession")

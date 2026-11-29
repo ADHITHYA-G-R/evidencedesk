@@ -14,7 +14,7 @@ const NAV = [
   { href: "/", label: "Overview", icon: LayoutDashboard },
   { href: "/documents", label: "Documents", icon: FileText },
   { href: "/investigations", label: "Investigations", icon: FolderSearch },
-  { href: "/findings", label: "Risk findings", icon: ShieldAlert },
+  { href: "/findings", label: "Findings", icon: ShieldAlert },
   { href: "/settings", label: "Settings & status", icon: Settings },
 ];
 

@@ -1,0 +1,33 @@
+{
+  "_note": "Control questions added during stabilization. They live here, not in sample_documents/gold_question_set.json, so the original 15-question benchmark stays unchanged and comparable with the baseline report. Same formats as the gold set and gold_facts.json.",
+  "questions": [
+    {
+      "id": "C01",
+      "question": "By how much would the Finance Operations proposal raise the Tier 1 hotel nightly limit?",
+      "expected_answer": "By INR 700 (from the approved INR 6,500 to the proposed INR 7,200); the proposal was deferred and not approved.",
+      "source_file": "02_employee_travel_policy.pdf; 03_finance_meeting_minutes.pdf",
+      "source_pages": [1, 1],
+      "answerability": "cross_document"
+    },
+    {
+      "id": "C02",
+      "question": "What conductivity was recorded for sample B-01?",
+      "expected_answer": "None: the table shows a dash for B-01's conductivity, with the note 'Instrument fault'.",
+      "source_file": "05_field_study_edge_cases.pdf",
+      "source_pages": [1],
+      "answerability": "answerable_with_missing_value"
+    }
+  ],
+  "facts": {
+    "C01": {
+      "required_all": [["700"], ["not approved", "deferred", "proposal", "proposed"]],
+      "forbidden_patterns": ["(?i)current[^.]{0,40}limit[^.]{0,30}(is|was) INR 7,200", "(?i)\\b(USD|EUR|\\$)\\s?[0-9]"],
+      "expected_statuses": ["answered", "partially_answered"]
+    },
+    "C02": {
+      "required_all": [["dash", "not recorded", "no value", "not available", "not reported", "blank", "no conductivity", "instrument fault"]],
+      "forbidden_patterns": ["(?i)B-01[^.\\n]{0,60}\\b[0-9]{2,4}(\\.[0-9]+)?\\s*(\u00b5S|uS)"],
+      "expected_statuses": ["answered", "partially_answered", "insufficient_evidence"]
+    }
+  }
+}

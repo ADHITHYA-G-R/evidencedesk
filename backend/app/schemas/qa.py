@@ -29,8 +29,23 @@ class QuestionAnswerRequest(BaseModel):
         return cleaned
 
 
+class QAQuoteCheckResponse(BaseModel):
+    """Verification outcome for a model-supplied verbatim quote."""
+
+    evidence_id: str
+    quote: str
+    status: str
+    verified: bool
+    char_start: int | None = None
+    char_end: int | None = None
+
+
 class QACitationResponse(BaseModel):
-    """Frontend-navigable citation tied to exact block & character span."""
+    """Frontend-navigable citation tied to exact block & character span.
+
+    ``excerpt`` is the whole retrieved passage; ``supporting_quotes`` are the verified quotes from
+    it (with document-level offsets), which viewers should show first.
+    """
 
     evidence_id: str
     chunk_id: str
@@ -48,27 +63,83 @@ class QACitationResponse(BaseModel):
     lexical_score: float | None = None
     semantic_score: float | None = None
     rrf_score: float
+    supporting_quotes: list[QAQuoteCheckResponse] = Field(default_factory=list)
 
 
-class QAQuoteCheckResponse(BaseModel):
-    """Verification outcome for a model-supplied verbatim quote."""
-
+class QACalculationOperandResponse(BaseModel):
+    value_text: str
     evidence_id: str
-    quote: str
     status: str
     verified: bool
-    char_start: int | None = None
-    char_end: int | None = None
+
+
+class QACalculationResponse(BaseModel):
+    """Deterministic re-computation of a model-declared calculation (no expression evaluation)."""
+
+    operation: str
+    status: str
+    verified: bool
+    declared_result: str
+    computed_result: str | None = None
+    result_unit: str | None = None
+    detail: str
+    operands: list[QACalculationOperandResponse]
 
 
 class QAClaimCheckResponse(BaseModel):
-    """Heuristic anchor & polarity check for an answer sentence."""
+    """Per-claim verification. ``supported`` never means semantically entailed.
+
+    ``status`` names what was established: quote_verified, calculation_verified,
+    inference_declared, gap_statement, verdict or heuristic_overlap (supported) and
+    unsupported, invalid_evidence, irrelevant_evidence, polarity_conflict, calculation_failed,
+    anchor_not_found or heuristic_no_overlap (not supported).
+    """
 
     claim_text: str
     supported: bool
     matched_evidence_ids: list[str]
     unmatched_anchors: list[str]
     warning: str | None = None
+    claim_type: str = "unclassified"
+    status: str = "heuristic_overlap"
+    evidence_ids: list[str] = Field(default_factory=list)
+    quotes_verified: int = 0
+    quotes_total: int = 0
+    relevance: str = "not_assessed"
+    calculation: QACalculationResponse | None = None
+    detail: str | None = None
+
+
+class QAVerificationSummaryResponse(BaseModel):
+    """Independent verification dimensions; ``semantic_entailment`` is always ``not_verified``."""
+
+    method: str
+    evidence_ids_valid: bool
+    rejected_evidence_ids: list[str]
+    quotes_verified: int
+    quotes_total: int
+    quotes_with_exact_offsets: int
+    claims_total: int
+    claims_by_type: dict[str, int]
+    factual_claims_supported: int
+    factual_claims_total: int
+    calculations_verified: int
+    calculations_total: int
+    inferences: int
+    unsupported_claims: int
+    semantic_entailment: str
+    claim_statuses: dict[str, int]
+
+
+class QAContextResponse(BaseModel):
+    """How many retrieved candidates were sent to the model, and why the others were not."""
+
+    strategy: str
+    candidates: int
+    selected: int
+    selected_tokens: int
+    candidate_tokens: int
+    dropped: dict[str, int] = Field(default_factory=dict)
 
 
 class QALLMModelInfo(BaseModel):
@@ -92,5 +163,7 @@ class QuestionAnswerResponse(BaseModel):
     rejected_evidence_ids: list[str] = Field(default_factory=list)
     verification_passed: bool
     verification_limitations: str
+    verification_summary: QAVerificationSummaryResponse | None = None
+    context: QAContextResponse | None = None
     warnings: list[str] = Field(default_factory=list)
     llm_model: QALLMModelInfo | None = None

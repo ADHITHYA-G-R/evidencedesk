@@ -113,7 +113,14 @@ def _embed_missing(args: argparse.Namespace) -> int:
         print(f"Embedding provider unavailable: {exc}", file=sys.stderr)
         return 1
     if provider is None:
-        print("EMBEDDING_PROVIDER is 'none'; nothing to do.", file=sys.stderr)
+        from app.core.config_diagnostics import describe_settings
+
+        source = next(r.source for r in describe_settings(settings) if r.env_name == "EMBEDDING_PROVIDER")
+        print(
+            f"EMBEDDING_PROVIDER resolved to '{settings.embedding_provider}' (source: {source}); nothing to do. "
+            "Run 'python -m app.cli config-check' to see where each setting comes from.",
+            file=sys.stderr,
+        )
         return 1
     identity = provider.identity
     print(f"Embedding model: {identity.provider}:{identity.model_name} ({identity.model_version})")
@@ -166,9 +173,34 @@ def _embed_missing(args: argparse.Namespace) -> int:
     return 1 if failed else 0
 
 
+def _config_check(_args: argparse.Namespace) -> int:
+    from app.core.config import DOTENV_PATH, ENV_FILE_PATH, ENV_FILE_VARIABLE, settings
+    from app.core.config_diagnostics import describe_settings, diagnose
+
+    if ENV_FILE_PATH is None:
+        print(f".env file: none ({ENV_FILE_VARIABLE}=none)")
+    else:
+        selected = f" [selected by {ENV_FILE_VARIABLE}]" if ENV_FILE_PATH != DOTENV_PATH else ""
+        print(f".env file: {ENV_FILE_PATH} ({'found' if ENV_FILE_PATH.is_file() else 'not found'}){selected}")
+    print("Precedence: process environment > .env > default. Secret values are never shown.\n")
+    for report in describe_settings(settings):
+        print(f"  {report.env_name:<38} {report.display_value:<48} [{report.source}]")
+    findings = diagnose(settings)
+    print()
+    if not findings:
+        print("No configuration problems found.")
+    for finding in findings:
+        print(f"{finding.level.upper():<8} {finding.message}")
+    return 1 if any(finding.level == "error" for finding in findings) else 0
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="python -m app.cli")
     sub = parser.add_subparsers(dest="command", required=True)
+    sub.add_parser(
+        "config-check",
+        help="Show the effective configuration, where each value came from, and any problems (no secrets).",
+    )
     sub.add_parser(
         "list-models",
         help="List the Anthropic models the configured API key can use (no inference, free).",
@@ -190,6 +222,8 @@ def main(argv: list[str] | None = None) -> int:
         help="Read the password from this environment variable instead of prompting.",
     )
     args = parser.parse_args(argv)
+    if args.command == "config-check":
+        return _config_check(args)
     if args.command == "create-user":
         return _create_user(args)
     if args.command == "list-models":

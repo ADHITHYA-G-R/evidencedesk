@@ -8,15 +8,55 @@ import { api } from "@/lib/api";
 import {
   CATEGORY_LABELS,
   errorMessage,
-  FINDING_STATUS_HELP,
-  FINDING_STATUS_LABELS,
   formatDateTime,
+  NON_RISK_STATUSES,
+  RELATIONSHIP_LABELS,
   REVIEW_LABELS,
 } from "@/lib/format";
 import type { Finding, ReviewStatus } from "@/lib/types";
 
 import { SnapshotCard } from "./evidence";
-import { Button, cx, Notice, SeverityTag, Tag } from "./ui";
+import { Button, cx, FindingStatusTag, Notice, SeverityTag, Tag } from "./ui";
+
+const RELATIONSHIP_VALUE_LABELS: Record<string, string> = { yes: "Yes", no: "No", unclear: "Unclear", not_applicable: "n/a" };
+
+/** How the status was reached: the model's relationship assessment and any deterministic reclassification. */
+function Classification({ finding }: { finding: Finding }) {
+  const assessment = finding.assessment ?? {};
+  const relationship = assessment.relationship;
+  const notes = assessment.classification_notes ?? [];
+  if (!relationship && notes.length === 0) return null;
+  return (
+    <details className="mt-3 rounded-md border border-line bg-paper px-3 py-2 text-xs text-ink-soft">
+      <summary className="cursor-pointer select-none font-medium text-muted">How this was classified</summary>
+      {notes.length ? (
+        <ul className="mt-2 list-disc space-y-0.5 pl-4">
+          {notes.map((note) => (
+            <li key={note}>{note}</li>
+          ))}
+        </ul>
+      ) : null}
+      {relationship ? (
+        <>
+          <dl className="mt-2 grid grid-cols-[1fr_auto] gap-x-4 gap-y-0.5">
+            {Object.entries(RELATIONSHIP_LABELS).map(([key, label]) => (
+              <div key={key} className="contents">
+                <dt>{label}</dt>
+                <dd className="text-right font-medium">
+                  {RELATIONSHIP_VALUE_LABELS[(relationship as Record<string, string>)[key] ?? ""] ?? "—"}
+                </dd>
+              </div>
+            ))}
+          </dl>
+          {relationship.rationale ? <p className="mt-2 whitespace-pre-line">{relationship.rationale}</p> : null}
+          <p className="mt-2 text-[0.7rem] text-faint">
+            The relationship assessment is model output; the status rules applied to it are deterministic.
+          </p>
+        </>
+      ) : null}
+    </details>
+  );
+}
 
 export function FindingCard({
   finding,
@@ -60,7 +100,7 @@ export function FindingCard({
     >
       <div className="flex flex-wrap items-center gap-2">
         <SeverityTag severity={finding.severity} />
-        <Tag title={FINDING_STATUS_HELP[finding.finding_status]}>{FINDING_STATUS_LABELS[finding.finding_status]}</Tag>
+        <FindingStatusTag status={finding.finding_status} />
         <span className="text-xs text-muted">{CATEGORY_LABELS[finding.category] ?? finding.category}</span>
         {finding.review_status !== "open" ? <Tag tone="ok">{REVIEW_LABELS[finding.review_status]}</Tag> : null}
       </div>
@@ -107,18 +147,18 @@ export function FindingCard({
         ) : null}
       </dl>
 
+      <Classification finding={finding} />
+
       {showEvidence ? (
         <div className="mt-3 space-y-2">
-          {finding.supporting_evidence.map((s) => (
-            <SnapshotCard key={s.id} snapshot={s} />
-          ))}
-          {finding.contradicting_evidence.map((s) => (
-            <SnapshotCard key={s.id} snapshot={s} />
+          {[...finding.supporting_evidence, ...finding.contradicting_evidence, ...(finding.qualifying_evidence ?? [])].map((s) => (
+            <SnapshotCard key={s.id} snapshot={s} calm={NON_RISK_STATUSES.has(finding.finding_status)} />
           ))}
         </div>
       ) : (
         <p className="mt-3 text-xs text-muted">
-          {finding.supporting_evidence.length} supporting · {finding.contradicting_evidence.length} contradicting passage(s)
+          {finding.supporting_evidence.length} supporting · {finding.contradicting_evidence.length} contradicting ·{" "}
+          {finding.qualifying_evidence?.length ?? 0} qualifying passage(s)
         </p>
       )}
 

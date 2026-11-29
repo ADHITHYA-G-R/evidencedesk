@@ -157,7 +157,7 @@ export type Availability = "current" | "document_reprocessed" | "document_delete
 
 export interface EvidenceSnapshot {
   id: string;
-  role: "citation" | "supporting" | "contradicting";
+  role: "citation" | "supporting" | "contradicting" | "qualifying";
   evidence_label: string;
   availability: Availability;
   redacted: boolean;
@@ -206,6 +206,89 @@ export interface AnalysisCoverage {
   model_coverage_notes?: string | null;
   excluded_legacy_document_ids?: string[];
   provider_usage?: ProviderUsage;
+  /** Questions only: how many retrieved passages were sent to the model. */
+  context?: {
+    strategy: string;
+    candidates: number;
+    selected: number;
+    selected_tokens: number;
+    candidate_tokens: number;
+    dropped: Record<string, number>;
+  };
+}
+
+/** A model-supplied quote; `quote` is null when the reader can no longer see that source. */
+export interface QuoteCheck {
+  evidence_id: string;
+  quote: string | null;
+  status: string;
+  verified: boolean;
+  char_start?: number | null;
+  char_end?: number | null;
+}
+
+export interface CalculationCheck {
+  operation: string;
+  status: string;
+  verified: boolean;
+  declared_result: string;
+  computed_result: string | null;
+  result_unit: string | null;
+  detail: string;
+  operands: { value_text: string; evidence_id: string; status: string; verified: boolean }[];
+}
+
+export type ClaimType =
+  | "documented_fact"
+  | "inference"
+  | "derived_calculation"
+  | "uncertainty"
+  | "missing_evidence"
+  | "unclassified";
+
+/** Entries recorded before claim-level verification only carry the first five fields. */
+export interface ClaimCheck {
+  claim_text: string;
+  supported: boolean;
+  matched_evidence_ids: string[];
+  unmatched_anchors: string[];
+  warning: string | null;
+  claim_type?: ClaimType;
+  status?: string;
+  evidence_ids?: string[];
+  quotes_verified?: number;
+  quotes_total?: number;
+  relevance?: string;
+  calculation?: CalculationCheck | null;
+  detail?: string | null;
+}
+
+export interface VerificationSummary {
+  method: string;
+  evidence_ids_valid: boolean;
+  rejected_evidence_ids: string[];
+  quotes_verified: number;
+  quotes_total: number;
+  quotes_with_exact_offsets: number;
+  claims_total: number;
+  claims_by_type: Record<string, number>;
+  factual_claims_supported: number;
+  factual_claims_total: number;
+  calculations_verified: number;
+  calculations_total: number;
+  inferences: number;
+  unsupported_claims: number;
+  semantic_entailment: string;
+  claim_statuses: Record<string, number>;
+}
+
+export interface EntryVerification {
+  quote_checks?: QuoteCheck[];
+  claim_checks?: ClaimCheck[];
+  rejected_evidence_ids?: string[];
+  rejected_findings?: unknown[];
+  limitations?: string;
+  summary?: VerificationSummary;
 }
 
 export interface InvestigationEntry {
@@ -217,7 +300,7 @@ export interface InvestigationEntry {
   uncertainty: string[];
   warnings: string[];
   verification_passed: boolean;
-  verification: Record<string, unknown>;
+  verification: EntryVerification;
   coverage: AnalysisCoverage;
   retrieval_mode: string | null;
   llm_provider: string | null;
@@ -228,9 +311,36 @@ export interface InvestigationEntry {
   created_at: string;
 }
 
-export type FindingSeverity = "low" | "medium" | "high" | "critical";
-export type FindingStatus = "confirmed_contradiction" | "potential_risk" | "inference" | "evidence_gap";
+export type FindingSeverity = "info" | "low" | "medium" | "high" | "critical";
+export type FindingStatus =
+  | "confirmed_contradiction"
+  | "potential_risk"
+  | "inference"
+  | "evidence_gap"
+  | "contractual_exception"
+  | "resolved_difference"
+  | "informational";
 export type ReviewStatus = "open" | "acknowledged" | "dismissed";
+
+export type RelationshipValue = "yes" | "no" | "unclear" | "not_applicable";
+
+/** Findings recorded before relationship assessment have an empty object. */
+export interface FindingAssessment {
+  relationship?: {
+    statements_incompatible: RelationshipValue;
+    same_subject: RelationshipValue;
+    same_scope: RelationshipValue;
+    effective_periods_overlap: RelationshipValue;
+    both_operative: RelationshipValue;
+    specific_exception_applies: RelationshipValue;
+    superseded_or_amended: RelationshipValue;
+    resolved_by_documents: RelationshipValue;
+    rationale: string;
+  } | null;
+  proposed_status?: string;
+  proposed_severity?: string;
+  classification_notes?: string[];
+}
 
 export interface Finding {
   id: string;
@@ -250,6 +360,8 @@ export interface Finding {
   review_note: string | null;
   supporting_evidence: EvidenceSnapshot[];
   contradicting_evidence: EvidenceSnapshot[];
+  qualifying_evidence: EvidenceSnapshot[];
+  assessment: FindingAssessment;
   created_at: string;
   updated_at: string;
 }

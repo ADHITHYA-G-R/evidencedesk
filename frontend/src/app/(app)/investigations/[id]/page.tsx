@@ -1,6 +1,6 @@
 "use client";
 
-import { ArrowLeft, ClipboardList, ScanSearch, Send, Square, Trash2 } from "lucide-react";
+import { ArrowLeft, ClipboardList, PanelLeftOpen, ScanSearch, Send, Square, Trash2, X } from "lucide-react";
 import Link from "next/link";
 import { useParams, useRouter, useSearchParams } from "next/navigation";
 import { Fragment, Suspense, useEffect, useMemo, useRef, useState, type FormEvent } from "react";
@@ -9,6 +9,7 @@ import { DocumentPicker } from "@/components/document-picker";
 import { SnapshotCard } from "@/components/evidence";
 import { FindingCard } from "@/components/finding-card";
 import { Button, ConfirmDialog, EmptyState, Notice, Spinner, Tag, cx } from "@/components/ui";
+import { ClaimChecks, VerificationSummaryLine, VerificationTag } from "@/components/verification";
 import { api, ApiError } from "@/lib/api";
 import {
   ANSWER_STATUS_LABELS,
@@ -16,6 +17,7 @@ import {
   errorMessage,
   formatDateTime,
   isAbort,
+  NON_RISK_STATUSES,
   SEVERITY_ORDER,
   STATUS_LABELS,
 } from "@/lib/format";
@@ -148,10 +150,12 @@ function EntryView({
               {statusLabel}
             </Tag>
           ) : null}
-          <Tag tone={entry.verification_passed ? "ok" : "warning"}>{entry.verification_passed ? "Citations verified" : "Partially verified"}</Tag>
+          <VerificationTag entry={entry} />
           <span className="text-xs text-muted">{formatDateTime(entry.created_at)}</span>
         </div>
         {entry.answer ? <AnswerText text={entry.answer} onCite={onCite} /> : <p className="text-sm text-muted">No answer.</p>}
+        <VerificationSummaryLine entry={entry} />
+        <ClaimChecks entry={entry} />
         {entry.uncertainty.length ? (
           <div className="mt-3 rounded-md bg-paper px-3 py-2 text-xs text-ink-soft">
             <p className="font-medium uppercase tracking-[0.05em] text-muted">Uncertainty and gaps</p>
@@ -192,14 +196,18 @@ function EvidencePanel({
   }, [activeLabel, selection]);
 
   let heading = "Evidence";
-  let groups: { title: string | null; items: EvidenceSnapshot[] }[] = [];
+  let groups: { title: string | null; items: EvidenceSnapshot[]; calm?: boolean }[] = [];
   if (selection?.kind === "entry") {
     const entry = detail.entries.find((e) => e.id === selection.id);
     if (entry?.kind === "analysis") {
       heading = "Analysis evidence";
       groups = detail.findings
         .filter((f) => f.entry_id === entry.id)
-        .map((f) => ({ title: f.title, items: [...f.supporting_evidence, ...f.contradicting_evidence] }));
+        .map((f) => ({
+          title: f.title,
+          items: [...f.supporting_evidence, ...f.contradicting_evidence, ...(f.qualifying_evidence ?? [])],
+          calm: NON_RISK_STATUSES.has(f.finding_status),
+        }));
       if (entry.citations.length) groups.push({ title: "Other passages", items: entry.citations });
     } else if (entry) {
       heading = "Answer citations";
@@ -209,9 +217,11 @@ function EvidencePanel({
     const finding = detail.findings.find((f) => f.id === selection.id);
     if (finding) {
       heading = "Finding evidence";
+      const calm = NON_RISK_STATUSES.has(finding.finding_status);
       groups = [
         { title: "Supporting", items: finding.supporting_evidence },
-        { title: "Contradicting", items: finding.contradicting_evidence },
+        { title: "Contradicting", items: finding.contradicting_evidence, calm },
+        { title: "Qualifying (exceptions, amendments, approvals)", items: finding.qualifying_evidence ?? [] },
       ];
     }
   }
@@ -234,7 +244,7 @@ function EvidencePanel({
                 {group.items.length === 0 ? <p className="text-xs text-muted">None.</p> : null}
                 {group.items.map((snapshot) => (
                   <div key={snapshot.id} ref={(el) => { refs.current[snapshot.evidence_label] = el; }}>
-                    <SnapshotCard snapshot={snapshot} selected={activeLabel === snapshot.evidence_label} />
+                    <SnapshotCard snapshot={snapshot} selected={activeLabel === snapshot.evidence_label} calm={group.calm} />
                   </div>
                 ))}
               </section>
@@ -267,6 +277,7 @@ function Workspace() {
   const [savingScope, setSavingScope] = useState(false);
   const [confirmDelete, setConfirmDelete] = useState(false);
   const [deleting, setDeleting] = useState(false);
+  const [detailsOpen, setDetailsOpen] = useState(false);
   const controllerRef = useRef<AbortController | null>(null);
   const endRef = useRef<HTMLDivElement>(null);
 
@@ -383,12 +394,28 @@ function Workspace() {
 
   return (
     <div className="flex h-screen min-h-0">
-      {/* Left: investigation navigation and scope */}
-      <aside className="flex w-60 shrink-0 flex-col border-r border-line bg-surface xl:w-72">
+      {/* Left: investigation navigation and scope; a drawer below the 2xl breakpoint */}
+      {detailsOpen ? <div className="fixed inset-0 z-30 bg-ink/20 2xl:hidden" onClick={() => setDetailsOpen(false)} /> : null}
+      <aside
+        className={cx(
+          "w-72 shrink-0 flex-col border-r border-line bg-surface",
+          detailsOpen ? "fixed inset-y-0 left-0 z-40 flex shadow-xl 2xl:static 2xl:z-auto 2xl:shadow-none" : "hidden 2xl:flex",
+        )}
+      >
         <div className="border-b border-line px-5 py-4">
-          <Link href="/investigations" className="inline-flex items-center gap-1 text-xs text-muted hover:text-ink">
-            <ArrowLeft className="size-3.5" /> Investigations
-          </Link>
+          <div className="flex items-center justify-between">
+            <Link href="/investigations" className="inline-flex items-center gap-1 text-xs text-muted hover:text-ink">
+              <ArrowLeft className="size-3.5" /> Investigations
+            </Link>
+            <button
+              type="button"
+              aria-label="Close details"
+              className="rounded p-1 text-muted hover:text-ink 2xl:hidden"
+              onClick={() => setDetailsOpen(false)}
+            >
+              <X className="size-4" />
+            </button>
+          </div>
           <h1 className="mt-2 text-lg font-semibold leading-snug tracking-[-0.01em]">{data.title}</h1>
           {data.description ? <p className="mt-1 text-xs text-muted">{data.description}</p> : null}
           <p className="mt-2 text-[0.7rem] text-faint">Created {formatDateTime(data.created_at)}</p>
@@ -477,13 +504,22 @@ function Workspace() {
       {/* Center: conversation / findings */}
       <section className="flex min-w-0 flex-1 flex-col">
         <div className="flex items-center gap-1 border-b border-line bg-surface px-6">
+          <button
+            type="button"
+            onClick={() => setDetailsOpen(true)}
+            className="mr-3 flex min-w-0 max-w-[18rem] items-center gap-2 border-r border-line py-3 pr-4 text-sm font-medium hover:text-accent 2xl:hidden"
+            title="Scope, record and report"
+          >
+            <PanelLeftOpen aria-hidden className="size-4 shrink-0 text-muted" />
+            <span className="truncate">{data.title}</span>
+          </button>
           {(["conversation", "findings"] as const).map((key) => (
             <button
               key={key}
               type="button"
               onClick={() => setTab(key)}
               className={cx(
-                "-mb-px border-b-2 px-3 py-3 text-sm",
+                "-mb-px whitespace-nowrap border-b-2 px-3 py-3 text-sm",
                 tab === key ? "border-ink font-medium text-ink" : "border-transparent text-muted hover:text-ink",
               )}
             >

@@ -13,7 +13,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from xml.sax.saxutils import escape
 
-import fitz
+import pymupdf
 import pytest
 from alembic import command
 from alembic.config import Config
@@ -35,7 +35,7 @@ PKG_REL_NS = "http://schemas.openxmlformats.org/package/2006/relationships"
 
 
 def make_pdf(pages: list[str]) -> bytes:
-    doc = fitz.open()
+    doc = pymupdf.open()
     try:
         for text_val in pages:
             page = doc.new_page()

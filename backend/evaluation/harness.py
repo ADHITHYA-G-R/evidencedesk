@@ -45,6 +45,21 @@ def load_gold(sample_dir: Path, facts_path: Path) -> tuple[list[GoldQuestion], d
     return gold, facts
 
 
+def load_controls(path: Path) -> tuple[list[GoldQuestion], dict[str, Any]]:
+    data = json.loads(path.read_text(encoding="utf-8"))
+    questions = parse_gold(data["questions"])
+    missing = [q.id for q in questions if q.id not in data["facts"]]
+    if missing:
+        raise ValueError(f"{path.name} has no facts for {missing}")
+    return questions, dict(data["facts"])
+
+
+def _citation_excerpt(citation: dict[str, Any]) -> str:
+    """The verified supporting quote(s) first; the passage prefix only when no quote verified."""
+    quotes = [q["quote"] for q in citation.get("supporting_quotes", []) if q.get("verified") and q.get("quote")]
+    return " | ".join(quotes) if quotes else citation["excerpt"][:300]
+
+
 def ingest_sample_pdfs(client: Any, sample_dir: Path) -> tuple[dict[str, str], list[dict[str, Any]]]:
     """Upload and process the bundled PDFs. Returns ``{filename: document_id}`` and process info."""
     pdfs = sorted(sample_dir.glob("*.pdf"))
@@ -135,8 +150,24 @@ def evaluate_retrieval(
     *,
     top_k: int,
     embedding_provider: Any | None,
+    context_params: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
-    """Retrieval only (no model). Records whether the expected source pages were retrieved."""
+    """Retrieval only (no model). Records whether the expected source pages were retrieved.
+
+    ``hit_rate`` describes the top-``top_k`` candidates. ``strategies`` scores what each context
+    selection would send to the model from those same candidates: ``fixed`` (all of them, the
+    previous behaviour) and ``adaptive`` (``context_params``, default: the configured settings).
+    """
+    from app.core.config import settings
+    from app.services.retrieval import fixed_context, select_context
+    from evaluation.retrieval_metrics import passage_metrics, summarize
+
+    params = context_params or {
+        "min_passages": settings.qa_context_min_passages,
+        "token_budget": settings.qa_context_token_budget,
+        "relative_floor": settings.qa_context_relative_floor,
+        "semantic_margin": settings.qa_context_semantic_margin,
+    }
     rows: list[dict[str, Any]] = []
     modes: set[str] = set()
     with session_factory() as session:
@@ -152,6 +183,19 @@ def evaluate_retrieval(
             modes.add(result.mode.value)
             retrieved = _pairs(result.evidences)
             expected = list(zip(question.source_files, question.source_pages, strict=False))
+            strategies = {}
+            for name, selection in (
+                ("fixed", fixed_context(result.evidences, max_passages=top_k)),
+                ("adaptive", select_context(result.evidences, max_passages=top_k, **params)),
+            ):
+                strategies[name] = passage_metrics(
+                    [
+                        (ev.filename, ev.locator.page_number if isinstance(ev.locator, PdfPageLocator) else None)
+                        for ev in selection.evidences
+                    ],
+                    [ev.token_count for ev in selection.evidences],
+                    [(name_, page) for name_, page in expected],
+                )
             rank = None
             if question.source_files and question.source_pages:
                 for index, ev in enumerate(result.evidences, start=1):
@@ -169,6 +213,7 @@ def evaluate_retrieval(
                     "retrieved": sorted([name, page] for name, page in retrieved if page is not None),
                     "mode": result.mode.value,
                     "warnings": list(result.warnings),
+                    "strategies": strategies,
                 }
             )
     scored = [row for row in rows if row["hit"] is not None]
@@ -177,6 +222,10 @@ def evaluate_retrieval(
         "modes_observed": sorted(modes),
         "hybrid_actually_used": modes == {RetrievalMode.HYBRID.value},
         "hit_rate": {"passed": hits, "total": len(scored), "rate": round(hits / len(scored), 3) if scored else None},
+        "context_params": params,
+        "strategies": {
+            name: summarize([row["strategies"][name] for row in rows]) for name in ("fixed", "adaptive")
+        },
         "questions": rows,
     }
 
@@ -254,12 +303,24 @@ def run_questions(
                     {
                         "filename": c["filename"],
                         "location": c["location_label"],
-                        "excerpt": c["excerpt"][:300],
+                        "excerpt": _citation_excerpt(c),
+                        "quote_verified": bool(c.get("supporting_quotes")),
                     }
                     for c in response["citations"]
                 ],
+                "claims": [
+                    {
+                        "text": c["claim_text"],
+                        "type": c.get("claim_type"),
+                        "status": c.get("status"),
+                        "supported": c["supported"],
+                        "detail": c.get("detail") or c.get("warning"),
+                    }
+                    for c in response["claim_checks"]
+                ],
                 "warnings": response["warnings"],
                 "retrieval_mode": response["retrieval_mode"],
+                "context": response.get("context"),
             }
         )
         if result.llm_usage:
@@ -334,9 +395,16 @@ def run_scenarios(
                         "explanation": f["explanation"],
                         "uncertainty": f["uncertainty"],
                         "evidence": [
-                            {"document": ref["document_filename"], "location": ref["location_label"], "quote": ref["quote"]}
-                            for ref in f["supporting_evidence"] + f["contradicting_evidence"]
+                            {
+                                "role": role,
+                                "document": ref["document_filename"],
+                                "location": ref["location_label"],
+                                "quote": ref["quote"],
+                            }
+                            for role in ("supporting", "contradicting", "qualifying")
+                            for ref in f.get(f"{role}_evidence", [])
                         ],
+                        "classification_notes": (f.get("assessment") or {}).get("classification_notes", []),
                     }
                     for f in findings
                 ],

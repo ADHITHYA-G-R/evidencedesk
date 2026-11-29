@@ -7,7 +7,7 @@ import uuid
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
-import fitz
+import pymupdf
 import httpx
 import pytest
 from alembic import command
@@ -30,13 +30,14 @@ from app.services.llm import (
     RawGroundedLLMResponse,
     GroundedQuote,
     build_grounded_prompts,
+    parse_grounded_json,
 )
 
 BACKEND_ROOT = Path(__file__).resolve().parents[1]
 
 
 def _make_pdf(pages: list[str]) -> bytes:
-    doc = fitz.open()
+    doc = pymupdf.open()
     try:
         for text_val in pages:
             page = doc.new_page()
@@ -406,3 +407,95 @@ def test_e2e_grounded_qa_and_verification_checks(api_env, monkeypatch) -> None:
         uncited_res = client.post("/qa", json={"question": "Tier 1 limit?"}).json()
         assert uncited_res["answer_status"] == "insufficient_evidence"
         assert uncited_res["verification_passed"] is False
+
+
+def test_structured_claims_reach_the_api_with_separate_verification_dimensions(api_env, monkeypatch) -> None:
+    travel_pdf = _make_pdf(["Orbital Works Travel Policy: Tier 1 hotel nightly limit is INR 6,500 before tax."])
+    minutes_pdf = _make_pdf(["Finance proposed raising the Tier 1 hotel limit to INR 7,200. It was not approved."])
+
+    class _ClaimsStub:
+        identity = LLMModelIdentity(provider="test_stub", model_name="mock-claims")
+
+        def __init__(self, payload: dict) -> None:
+            self._payload = payload
+
+        def generate_grounded_answer(self, *, question, evidence_items):  # noqa: ANN001, ANN202
+            by_text = {("7,200" in item.text): item.evidence_id for item in evidence_items}
+            raw = json.dumps(self._payload).replace("@POLICY", by_text[False]).replace("@MINUTES", by_text[True])
+            return parse_grounded_json(raw)
+
+    payload = {
+        "answer": "The current Tier 1 limit is INR 6,500; the unapproved proposal would have added INR 700.",
+        "answer_status": "answered",
+        "claims": [
+            {
+                "text": "The current Tier 1 limit is INR 6,500 before tax.",
+                "claim_type": "documented_fact",
+                "evidence": [{"evidence_id": "@POLICY", "quote": "INR 6,500 before tax"}],
+                "calculation": None,
+            },
+            {
+                "text": "The proposal would have added INR 700 to the limit.",
+                "claim_type": "derived_calculation",
+                "evidence": [{"evidence_id": "@MINUTES", "quote": "INR 7,200"}],
+                "calculation": {
+                    "operation": "subtract",
+                    "operands": [
+                        {"value": "INR 7,200", "evidence_id": "@MINUTES", "quote": "limit to INR 7,200"},
+                        {"value": "INR 6,500", "evidence_id": "@POLICY", "quote": "limit is INR 6,500"},
+                    ],
+                    "result": "INR 700",
+                },
+            },
+            {
+                "text": "The proposal is not in force.",
+                "claim_type": "inference",
+                "evidence": [{"evidence_id": "@MINUTES", "quote": "It was not approved."}],
+                "calculation": None,
+            },
+        ],
+        "uncertainty_or_gaps": None,
+        "warnings": [],
+    }
+
+    with TestClient(app) as client:
+        up = client.post(
+            "/documents/batch",
+            files=[
+                ("files", ("travel.pdf", travel_pdf, "application/pdf")),
+                ("files", ("minutes.pdf", minutes_pdf, "application/pdf")),
+            ],
+        ).json()
+        ids = [item["id"] for item in up["uploaded"]]
+        for doc_id in ids:
+            assert client.post(f"/documents/{doc_id}/process").status_code == 200
+
+        monkeypatch.setattr(qa_service, "build_llm_provider", lambda _s: _ClaimsStub(payload))
+        data = client.post("/qa", json={"question": "Tier 1 hotel limit proposal INR", "document_ids": ids}).json()
+        assert data["verification_passed"] is True, data["warnings"]
+        statuses = [(c["claim_type"], c["status"]) for c in data["claim_checks"]]
+        assert statuses == [
+            ("documented_fact", "quote_verified"),
+            ("derived_calculation", "calculation_verified"),
+            ("inference", "inference_declared"),
+        ]
+        assert data["claim_checks"][1]["calculation"]["computed_result"] == "INR 700"
+        context = data["context"]
+        assert context["strategy"] == "adaptive"
+        assert 1 <= context["selected"] <= context["candidates"]
+        assert context["selected_tokens"] <= context["candidate_tokens"]
+        summary = data["verification_summary"]
+        assert summary["method"] == "structured_claims"
+        assert summary["semantic_entailment"] == "not_verified"
+        assert summary["quotes_with_exact_offsets"] == summary["quotes_verified"] == summary["quotes_total"]
+        for citation in data["citations"]:
+            assert citation["supporting_quotes"], "viewers need the verified quote, not only the passage"
+            for quote in citation["supporting_quotes"]:
+                assert citation["char_start"] <= quote["char_start"] < quote["char_end"] <= citation["char_end"]
+
+        # A number in the prose that no claim or calculation supports still fails verification.
+        bad = dict(payload, answer="The current Tier 1 limit is INR 6,500; a INR 900 rise was proposed.")
+        monkeypatch.setattr(qa_service, "build_llm_provider", lambda _s: _ClaimsStub(bad))
+        bad_data = client.post("/qa", json={"question": "Tier 1 hotel limit proposal INR", "document_ids": ids}).json()
+        assert bad_data["verification_passed"] is False
+        assert any("900" in c["unmatched_anchors"] for c in bad_data["claim_checks"])

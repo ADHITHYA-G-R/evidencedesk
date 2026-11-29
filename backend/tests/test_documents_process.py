@@ -10,7 +10,7 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 import anyio
-import fitz
+import pymupdf
 import pytest
 from alembic import command
 from alembic.config import Config
@@ -42,7 +42,7 @@ DATABASE_URL_ENV = "EVIDENCEDESK_DATABASE_URL"
 
 
 def _make_pdf(page_texts: list[str | None]) -> bytes:
-    document = fitz.open()
+    document = pymupdf.open()
     try:
         for text_value in page_texts:
             page = document.new_page()
@@ -940,7 +940,7 @@ def test_alembic_stamp_baseline_then_upgrade_existing_documents(
         assert row[0] == "existing.pdf"
         assert row[1] == "uploaded"
         version = connection.execute(text("SELECT version_num FROM alembic_version")).scalar()
-        assert version == "0005_auth_investigations"
+        assert version == "0006_finding_classification"
     engine.dispose()
 
 

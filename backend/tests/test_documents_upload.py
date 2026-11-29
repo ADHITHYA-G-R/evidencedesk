@@ -8,7 +8,7 @@ from collections.abc import Iterator
 from pathlib import Path
 
 import anyio
-import fitz
+import pymupdf
 import pytest
 from httpx import ASGITransport, AsyncClient, Response
 from sqlalchemy import create_engine, select
@@ -26,7 +26,7 @@ from app.services import storage
 
 def _make_pdf(page_texts: list[str | None]) -> bytes:
     """Build an in-memory PDF for upload tests."""
-    document = fitz.open()
+    document = pymupdf.open()
     try:
         for text in page_texts:
             page = document.new_page()

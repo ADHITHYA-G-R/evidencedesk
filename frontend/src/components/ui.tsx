@@ -3,8 +3,8 @@
 import { LoaderCircle, TriangleAlert, X } from "lucide-react";
 import { useEffect, useRef, type ButtonHTMLAttributes, type ReactNode } from "react";
 
-import { SEVERITY_LABELS } from "@/lib/format";
-import type { FindingSeverity } from "@/lib/types";
+import { FINDING_STATUS_HELP, FINDING_STATUS_LABELS, NON_RISK_STATUSES, SEVERITY_LABELS } from "@/lib/format";
+import type { FindingSeverity, FindingStatus } from "@/lib/types";
 
 function cx(...parts: (string | false | null | undefined)[]): string {
   return parts.filter(Boolean).join(" ");
@@ -171,10 +171,20 @@ const TAG_STYLES: Record<TagTone, string> = {
   high: "bg-high-soft text-high",
   medium: "bg-medium-soft text-medium",
   low: "bg-low-soft text-low",
+  info: "bg-info-soft text-info",
 };
 
 export function SeverityTag({ severity }: { severity: FindingSeverity }) {
   return <Tag tone={severity}>{SEVERITY_LABELS[severity] ?? severity}</Tag>;
+}
+
+/** Classification tag: non-risk statuses use the calm info tone, never a warning colour. */
+export function FindingStatusTag({ status }: { status: FindingStatus }) {
+  return (
+    <Tag tone={NON_RISK_STATUSES.has(status) ? "info" : "neutral"} title={FINDING_STATUS_HELP[status]}>
+      {FINDING_STATUS_LABELS[status] ?? status}
+    </Tag>
+  );
 }
 
 export function ConfirmDialog({

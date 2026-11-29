@@ -1,16 +1,23 @@
 """Native PDF extractor: an adapter over ``app.services.pdf_extraction``.
 
 All parsing is done by the existing ``extract_text_from_pdf`` (PyMuPDF
-``get_text("text")`` per page). This module only maps its result into the
-normalized representation, one block per page:
+``get_text("text")`` per page). This module maps its result into the
+normalized representation:
 
-* block ``index`` is the 0-based position, ``page_number`` the original 1-based
-  page number, both in page order;
-* ``text`` is the page text exactly as ``extract_text_from_pdf`` returned it;
-* pages without extractable text stay in the result with ``text == ""``;
+* every page has one ``TEXT`` block holding the page text exactly as
+  ``extract_text_from_pdf`` returned it (``""`` when the page has none), in
+  page order; ``page_number`` is the original 1-based page number;
+* after a page's text block come ``TABLE`` blocks for the tables validated on
+  that page (version 2): a header-paired rendering (``tabular``) of cell text
+  that also occurs verbatim in the page text, so a row keeps "column: value"
+  associations and units in headers. The locator is the page; no table
+  coordinates or source offsets are exposed;
 * no section information is produced (the native strategy reads no outline).
 
-No OCR, table extraction or alternative parser is involved.
+Limitations: only ruled tables (drawn lines or boxes) become table blocks;
+text laid out in columns without rules stays page text only; merged cells
+render as ``[merged cell]``; scanned pages have no text and therefore no
+tables (no OCR is performed); PDFs over 200 pages are read as page text only.
 """
 
 from __future__ import annotations
@@ -33,6 +40,14 @@ from app.services.extraction.model import (
     ExtractorIdentity,
     NormalizedDocument,
 )
+from app.services.extraction.tabular import (
+    TableRow,
+    build_header_labels,
+    check_cell_length,
+    check_table_limits,
+    render_table_block,
+    split_header_and_data,
+)
 from app.services.pdf_extraction import (
     InvalidPdfError,
     PasswordProtectedPdfError,
@@ -44,7 +59,7 @@ PDF_MIME_TYPE = "application/pdf"
 # Version of the strategy "PyMuPDF plain text per page, one block per page" as
 # implemented here. Increase it whenever the normalized output for the same PDF
 # bytes could change (different text mode, page mapping, added sections, ...).
-PDF_NATIVE_TEXT_STRATEGY_VERSION = "1"
+PDF_NATIVE_TEXT_STRATEGY_VERSION = "2"
 PDF_NATIVE_TEXT_EXTRACTOR_NAME = "pdf-native-text"
 
 
@@ -67,6 +82,34 @@ class PdfPageLocator(SourceLocator):
 
     def describe(self) -> str:
         return f"page {self.page_number}"
+
+
+def _render_pdf_table(
+    rows: tuple[tuple[str | None, ...], ...], *, table_number: int, page_number: int
+) -> str | None:
+    """Header-paired rendering of a validated table; ``None`` when it exceeds the table limits."""
+    columns = max(len(row) for row in rows)
+    try:
+        check_table_limits(
+            rows=len(rows), columns=columns, cells=sum(len(row) for row in rows), label="PDF table"
+        )
+        for row in rows:
+            for value in row:
+                if value:
+                    check_cell_length(value, label="PDF table")
+    except InvalidDocumentError:
+        return None
+    header, data = split_header_and_data(
+        [TableRow(row_number=number, values=row) for number, row in enumerate(rows, start=1)]
+    )
+    if header is None or not data:
+        return None
+    return render_table_block(
+        headers=build_header_labels(header, columns, str),
+        column_ref=str,
+        rows=data,
+        context_line=f"Table {table_number} (page {page_number}; cell text as printed on the page)",
+    )
 
 
 @lru_cache(maxsize=1)
@@ -114,14 +157,14 @@ class PdfDocumentExtractor:
 
         Resource exhaustion is not a document problem: a ``MemoryError`` is
         re-raised unchanged, including when ``extract_text_from_pdf`` reports it
-        as an ``InvalidPdfError`` (its ``fitz.open`` handler catches every
+        as an ``InvalidPdfError`` (its ``pymupdf.open`` handler catches every
         exception), so it is never classified as a malformed document.
         """
         if not isinstance(data, bytes):
             raise TypeError(f"PDF data must be bytes, got {type(data).__name__}.")
 
         try:
-            result = extract_text_from_pdf(data)
+            result = extract_text_from_pdf(data, detect_tables=True)
         except PasswordProtectedPdfError as exc:
             raise PasswordProtectedDocumentError(str(exc)) from exc
         except InvalidPdfError as exc:
@@ -133,15 +176,22 @@ class PdfDocumentExtractor:
         except Exception as exc:  # noqa: BLE001 - PyMuPDF raises varied errors
             raise DocumentExtractionError("Unable to extract text from the PDF.") from exc
 
-        blocks = tuple(
-            ExtractedBlock(
-                index=position,
-                text=page.text,
-                locator=PdfPageLocator(page_number=page.page_number),
-                content_type=BlockContentType.TEXT,
+        blocks: list[ExtractedBlock] = []
+        table_number = 0
+        for page in result.pages:
+            locator = PdfPageLocator(page_number=page.page_number)
+            blocks.append(
+                ExtractedBlock(index=len(blocks), text=page.text, locator=locator, content_type=BlockContentType.TEXT)
             )
-            for position, page in enumerate(result.pages)
-        )
+            for table in page.tables:
+                table_number += 1
+                rendered = _render_pdf_table(table.rows, table_number=table_number, page_number=page.page_number)
+                if rendered is not None:
+                    blocks.append(
+                        ExtractedBlock(
+                            index=len(blocks), text=rendered, locator=locator, content_type=BlockContentType.TABLE
+                        )
+                    )
         return NormalizedDocument(
             document_format=DocumentFormat.PDF,
             mime_type=PDF_MIME_TYPE,

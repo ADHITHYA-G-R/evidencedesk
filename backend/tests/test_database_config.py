@@ -14,7 +14,7 @@ from alembic import command
 from alembic.config import Config
 from sqlalchemy import text
 
-from app.core.config import DOTENV_PATH, Settings
+from app.core.config import DOTENV_PATH, Settings, resolve_env_file
 from app.db import session as db_session
 from app.db.init_db import verify_database_schema
 from app.db.session import create_database_engine
@@ -186,7 +186,7 @@ def test_alembic_and_runtime_resolve_the_same_database(
             version = connection.execute(
                 text("SELECT version_num FROM alembic_version")
             ).scalar()
-        assert version == "0005_auth_investigations"
+        assert version == "0006_finding_classification"
     finally:
         engine.dispose()
 
@@ -231,7 +231,12 @@ print(json.dumps({
 def test_dotenv_location_is_project_root_and_absolute() -> None:
     assert DOTENV_PATH.is_absolute()
     assert DOTENV_PATH == PROJECT_ROOT / ".env"
-    assert Settings.model_config["env_file"] == DOTENV_PATH
+    assert resolve_env_file({}) == DOTENV_PATH
+    assert resolve_env_file({"EVIDENCEDESK_ENV_FILE": "  "}) == DOTENV_PATH
+    assert resolve_env_file({"EVIDENCEDESK_ENV_FILE": "None"}) is None
+    assert resolve_env_file({"EVIDENCEDESK_ENV_FILE": "config/test.env"}) == PROJECT_ROOT / "config" / "test.env"
+    # The test suite exports EVIDENCEDESK_ENV_FILE=none (conftest.py).
+    assert Settings.model_config["env_file"] is None
 
 
 @pytest.fixture
@@ -271,6 +276,7 @@ def _run_probe(
         for key, value in os.environ.items()
         if key.upper() not in blocked and not key.upper().startswith("EVIDENCEDESK_")
     }
+    environment["EVIDENCEDESK_BLOCK_PAID_REQUESTS"] = "1"
     environment["PYTHONPATH"] = str(project / "backend")
     environment["PYTHONDONTWRITEBYTECODE"] = "1"
     environment.update(extra_environment or {})

@@ -18,10 +18,11 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from app.core.config import settings
+from app.core.config_diagnostics import resolve_project_path
 
 PROJECT_ROOT = Path(__file__).resolve().parents[3]
 UPLOAD_DIRECTORY = (
-    Path(settings.upload_dir).resolve()
+    resolve_project_path(settings.upload_dir)
     if settings.upload_dir
     else PROJECT_ROOT / "data" / "uploads"
 )

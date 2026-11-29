@@ -6,7 +6,7 @@ import json
 import uuid
 from pathlib import Path
 
-import fitz
+import pymupdf
 import pytest
 from alembic import command
 from alembic.config import Config
@@ -43,7 +43,7 @@ def _alembic_config(database_path: Path) -> Config:
 
 
 def _make_pdf(pages: list[str]) -> bytes:
-    doc = fitz.open()
+    doc = pymupdf.open()
     try:
         for text_val in pages:
             page = doc.new_page()

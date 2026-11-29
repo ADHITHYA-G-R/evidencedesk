@@ -3,7 +3,8 @@
 Configuration sources, highest precedence first:
 
 1. Process environment variables.
-2. The dotenv file at ``DOTENV_PATH`` (``<project root>/.env``).
+2. The dotenv file at ``ENV_FILE_PATH``: ``DOTENV_PATH`` (``<project root>/.env``) unless
+   ``EVIDENCEDESK_ENV_FILE`` selects another file, or ``none`` to read no dotenv file.
 3. Defaults declared on ``Settings``.
 
 ``DOTENV_PATH`` is derived from this file's location, never from the current
@@ -14,6 +15,8 @@ requires ``EVIDENCEDESK_DATABASE_URL`` in the process environment (see
 ``app.db.url.require_explicit_database_url``).
 """
 
+import os
+from collections.abc import Mapping
 from pathlib import Path
 
 from pydantic import Field, SecretStr
@@ -21,14 +24,33 @@ from pydantic_settings import BaseSettings, SettingsConfigDict
 
 PROJECT_ROOT = Path(__file__).resolve().parents[3]
 DOTENV_PATH = PROJECT_ROOT / ".env"
+ENV_FILE_VARIABLE = "EVIDENCEDESK_ENV_FILE"
+
+
+def resolve_env_file(environ: Mapping[str, str] | None = None) -> Path | None:
+    """The dotenv file to read: ``DOTENV_PATH`` unless ``EVIDENCEDESK_ENV_FILE`` is set.
+
+    ``none`` disables dotenv loading; a relative path resolves against the project root.
+    """
+    raw = (os.environ if environ is None else environ).get(ENV_FILE_VARIABLE)
+    if raw is None or not raw.strip():
+        return DOTENV_PATH
+    if raw.strip().lower() == "none":
+        return None
+    path = Path(raw.strip()).expanduser()
+    return path if path.is_absolute() else PROJECT_ROOT / path
+
+
+ENV_FILE_PATH = resolve_env_file()
 
 
 class Settings(BaseSettings):
     """Runtime configuration for the EvidenceDesk API."""
 
     model_config = SettingsConfigDict(
-        env_file=DOTENV_PATH,
-        env_file_encoding="utf-8",
+        env_file=ENV_FILE_PATH,
+        # utf-8-sig: a BOM written by Windows editors would otherwise be glued to the first name.
+        env_file_encoding="utf-8-sig",
         extra="ignore",
     )
 
@@ -91,6 +113,14 @@ class Settings(BaseSettings):
     # Response budget per question; anthropic adds ANTHROPIC_THINKING_HEADROOM_TOKENS on top.
     llm_max_output_tokens: int = Field(default=1000, ge=128, le=8192)
     llm_max_context_chunks: int = Field(default=8, ge=1, le=20)
+    # Of the top LLM_MAX_CONTEXT_CHUNKS candidates, "adaptive" always sends the strongest
+    # QA_CONTEXT_MIN_PASSAGES and adds others only while they are strong relative matches that fit
+    # QA_CONTEXT_TOKEN_BUDGET; "fixed" sends all of them (the behaviour before adaptive selection).
+    qa_context_strategy: str = Field(default="adaptive", pattern="^(adaptive|fixed)$")
+    qa_context_min_passages: int = Field(default=3, ge=1, le=20)
+    qa_context_token_budget: int = Field(default=3000, ge=200, le=20000)
+    qa_context_relative_floor: float = Field(default=0.30, gt=0, le=1)
+    qa_context_semantic_margin: float = Field(default=0.06, ge=0, le=1)
     # Bounded retries for transient upstream failures (connection errors, 429 with
     # retry-after, 500/503/529). Read timeouts are never retried: the request may
     # already have been processed and billed.
@@ -110,7 +140,8 @@ class Settings(BaseSettings):
     anthropic_thinking_headroom_tokens: int = Field(default=8000, ge=0, le=64000)
     anthropic_structured_outputs: bool = True
 
-    # Directory for stored uploads. Unset means <project root>/data/uploads.
+    # Directory for stored uploads. Unset means <project root>/data/uploads; a relative
+    # value resolves against the project root, never the current working directory.
     upload_dir: str | None = Field(default=None, validation_alias="EVIDENCEDESK_UPLOAD_DIR")
 
     # Authentication: bearer session lifetime and failed-login throttling.
@@ -119,7 +150,8 @@ class Settings(BaseSettings):
     auth_lockout_seconds: int = Field(default=300, ge=1, le=86_400)
 
     # Bounded proactive investigation analysis ("Analyze Documents").
-    investigation_max_queries: int = Field(default=8, ge=1, le=20)
+    # Probes are local retrieval only; the passage budget below bounds what the model receives.
+    investigation_max_queries: int = Field(default=10, ge=1, le=20)
     investigation_max_evidence_chunks: int = Field(default=14, ge=2, le=40)
     investigation_max_findings: int = Field(default=12, ge=1, le=50)
     investigation_llm_max_output_tokens: int = Field(default=2500, ge=256, le=8192)

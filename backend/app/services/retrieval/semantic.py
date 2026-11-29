@@ -209,17 +209,19 @@ def search_semantic_vectors(
         if chunk_counts.get(doc_id, 0) > 0 and doc_id not in covered_docs
     )
 
-    scored: list[tuple[float, str, int, ChunkEmbedding, DocumentChunk, Document]] = []
+    scored: list[tuple[float, DocumentChunk, Document]] = []
     for emb, chunk, doc in valid_rows:
         vec = unpack_embedding_vector(emb.embedding_blob, dimensions=query_dims)
         cosine = float(np.dot(vec, query_unit) / emb.l2_norm)
-        scored.append((cosine, doc.id, chunk.chunk_index, emb, chunk, doc))
+        scored.append((cosine, chunk, doc))
 
-    scored.sort(key=lambda item: (-item[0], item[1], item[2]))
+    scored.sort(
+        key=lambda item: (-item[0], item[2].filename, item[1].chunk_index, item[1].text, item[1].id)
+    )
     top_scored = scored[:top_k]
 
     evidences: list[RetrievedEvidence] = []
-    for rank, (cosine, _doc_id, _chunk_idx, _emb, chunk, doc) in enumerate(
+    for rank, (cosine, chunk, doc) in enumerate(
         top_scored,
         start=1,
     ):

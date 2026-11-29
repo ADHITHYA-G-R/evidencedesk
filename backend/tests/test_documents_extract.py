@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import anyio
-import fitz
+import pymupdf
 from httpx import ASGITransport, AsyncClient, Response
 
 from app.core.config import settings
@@ -16,7 +16,7 @@ def _make_pdf(page_texts: list[str | None]) -> bytes:
     ``None`` creates a blank page with no extractable text. A string inserts
     that text onto the page.
     """
-    document = fitz.open()
+    document = pymupdf.open()
     try:
         for text in page_texts:
             page = document.new_page()
@@ -29,12 +29,12 @@ def _make_pdf(page_texts: list[str | None]) -> bytes:
 
 def _make_password_protected_pdf() -> bytes:
     """Build an encrypted PDF that requires a password."""
-    document = fitz.open()
+    document = pymupdf.open()
     try:
         page = document.new_page()
         page.insert_text((72, 72), "Confidential content")
         return document.tobytes(
-            encryption=fitz.PDF_ENCRYPT_AES_256,
+            encryption=pymupdf.PDF_ENCRYPT_AES_256,
             user_pw="secret",
             owner_pw="owner",
         )

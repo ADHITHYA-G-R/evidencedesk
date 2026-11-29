@@ -99,6 +99,10 @@ class FindingResponse(BaseModel):
     review_note: str | None
     supporting_evidence: list[EvidenceSnapshotResponse]
     contradicting_evidence: list[EvidenceSnapshotResponse]
+    # Exceptions, amendments, approvals or precedence text that qualifies the finding.
+    qualifying_evidence: list[EvidenceSnapshotResponse] = Field(default_factory=list)
+    # Relationship assessment and reclassification notes; empty for findings recorded earlier.
+    assessment: dict[str, Any] = Field(default_factory=dict)
     created_at: datetime
     updated_at: datetime
 

@@ -43,11 +43,14 @@ export function SnapshotCard({
   compact = false,
   selected = false,
   onSelect,
+  calm = false,
 }: {
   snapshot: EvidenceSnapshot;
   compact?: boolean;
   selected?: boolean;
   onSelect?: () => void;
+  /** Evidence of a non-risk finding: contradicting passages are not styled as a warning. */
+  calm?: boolean;
 }) {
   if (snapshot.redacted) {
     return (
@@ -79,8 +82,15 @@ export function SnapshotCard({
         <span className="truncate font-medium text-ink-soft">{snapshot.document_filename ?? "Unknown document"}</span>
         {snapshot.location_label ? <span className="text-muted">· {snapshot.location_label}</span> : null}
         {snapshot.role !== "citation" ? (
-          <Tag tone={snapshot.role === "contradicting" ? "warning" : "accent"}>{snapshot.role}</Tag>
+          <Tag
+            tone={
+              snapshot.role === "contradicting" ? (calm ? "neutral" : "warning") : snapshot.role === "qualifying" ? "info" : "accent"
+            }
+          >
+            {snapshot.role}
+          </Tag>
         ) : null}
+        {snapshot.content_type === "table" ? <Tag title="Header-paired rendering of a table on this page">table</Tag> : null}
         {snapshot.availability !== "current" ? <Tag tone="warning">{AVAILABILITY_LABELS[snapshot.availability]}</Tag> : null}
       </div>
       {heading ? <p className="mt-0.5 text-xs text-muted">{heading}</p> : null}

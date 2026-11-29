@@ -31,7 +31,7 @@ from app.db.models.investigation import (
 from app.services.access import Principal, can_access_document
 from app.services.extraction import serialize_section, serialize_versioned_locator
 from app.services.investigation_analysis import AnalysisResult, EvidenceRef, analyze_documents
-from app.services.qa import GroundedQAResult, answer_question
+from app.services.qa import GroundedQAResult, answer_question, claim_check_dict, quote_check_dict
 from app.services.retrieval import RetrievedEvidence
 
 
@@ -291,33 +291,22 @@ def _persist_qa_entry(
         warnings_json=_dumps(list(result.warnings)),
         verification_json=_dumps(
             {
-                "quote_checks": [
-                    {
-                        "evidence_id": q.evidence_id,
-                        "quote": q.quote,
-                        "status": q.status,
-                        "verified": q.verified,
-                    }
-                    for q in result.quote_checks
-                ],
-                "claim_checks": [
-                    {
-                        "claim_text": c.claim_text,
-                        "supported": c.supported,
-                        "matched_evidence_ids": list(c.matched_evidence_ids),
-                        "unmatched_anchors": list(c.unmatched_anchors),
-                        "warning": c.warning,
-                    }
-                    for c in result.claim_checks
-                ],
+                "quote_checks": [quote_check_dict(q) for q in result.quote_checks],
+                "claim_checks": [claim_check_dict(c) for c in result.claim_checks],
                 "rejected_evidence_ids": list(result.rejected_evidence_ids),
                 "limitations": result.verification_limitations,
+                **(
+                    {"summary": result.verification_summary.as_dict()}
+                    if result.verification_summary is not None
+                    else {}
+                ),
             }
         ),
         coverage_json=_dumps(
             {
                 "excluded_legacy_document_ids": list(result.excluded_legacy_document_ids),
                 **({"provider_usage": result.llm_usage} if result.llm_usage else {}),
+                **({"context": result.context} if result.context else {}),
             }
         ),
         verification_passed=result.verification_passed,
@@ -461,11 +450,13 @@ def run_analysis(
             verification_passed=finding.verification_passed,
             warnings_json=_dumps(finding.warnings),
             review_status="open",
+            assessment_json=_dumps(finding.assessment),
         )
         session.add(row)
         session.flush()
         add_refs(row.id, finding.supporting, "supporting")
         add_refs(row.id, finding.contradicting, "contradicting")
+        add_refs(row.id, finding.qualifying, "qualifying")
     investigation.updated_at = datetime.now(timezone.utc)
     session.commit()
     session.refresh(entry)
@@ -665,6 +656,7 @@ def list_findings(
     severity: str | None = None,
     category: str | None = None,
     review_status: str | None = None,
+    finding_status: str | None = None,
     limit: int = 200,
 ) -> list[tuple[InvestigationFinding, Investigation, list[SnapshotView]]]:
     stmt = (
@@ -682,6 +674,8 @@ def list_findings(
         stmt = stmt.where(InvestigationFinding.category == category)
     if review_status:
         stmt = stmt.where(InvestigationFinding.review_status == review_status)
+    if finding_status:
+        stmt = stmt.where(InvestigationFinding.finding_status == finding_status)
     rows = session.execute(stmt).all()
     finding_ids = [row[0].id for row in rows]
     snapshots = (

@@ -14,13 +14,15 @@ from app.services.access import Principal
 from app.schemas.qa import (
     QACitationResponse,
     QAClaimCheckResponse,
+    QAContextResponse,
     QALLMModelInfo,
     QAQuoteCheckResponse,
+    QAVerificationSummaryResponse,
     QuestionAnswerRequest,
     QuestionAnswerResponse,
 )
 from app.services.llm import LLMError
-from app.services.qa import GroundedQAResult, answer_question
+from app.services.qa import GroundedQAResult, answer_question, claim_check_dict, quote_check_dict
 from app.services.retrieval import DocumentScopeError, InvalidQueryError
 
 logger = logging.getLogger(__name__)
@@ -55,33 +57,21 @@ def _to_qa_response(result: GroundedQAResult) -> QuestionAnswerResponse:
                 lexical_score=c.lexical_score,
                 semantic_score=c.semantic_score,
                 rrf_score=c.rrf_score,
+                supporting_quotes=[QAQuoteCheckResponse(**quote_check_dict(q)) for q in c.quotes],
             )
             for c in result.citations
         ],
-        quote_checks=[
-            QAQuoteCheckResponse(
-                evidence_id=q.evidence_id,
-                quote=q.quote,
-                status=q.status,
-                verified=q.verified,
-                char_start=q.char_start,
-                char_end=q.char_end,
-            )
-            for q in result.quote_checks
-        ],
-        claim_checks=[
-            QAClaimCheckResponse(
-                claim_text=c.claim_text,
-                supported=c.supported,
-                matched_evidence_ids=list(c.matched_evidence_ids),
-                unmatched_anchors=list(c.unmatched_anchors),
-                warning=c.warning,
-            )
-            for c in result.claim_checks
-        ],
+        quote_checks=[QAQuoteCheckResponse(**quote_check_dict(q)) for q in result.quote_checks],
+        claim_checks=[QAClaimCheckResponse(**claim_check_dict(c)) for c in result.claim_checks],
         rejected_evidence_ids=list(result.rejected_evidence_ids),
         verification_passed=result.verification_passed,
         verification_limitations=result.verification_limitations,
+        verification_summary=(
+            None
+            if result.verification_summary is None
+            else QAVerificationSummaryResponse(**result.verification_summary.as_dict())
+        ),
+        context=None if result.context is None else QAContextResponse(**result.context),
         warnings=list(result.warnings),
         llm_model=(
             None

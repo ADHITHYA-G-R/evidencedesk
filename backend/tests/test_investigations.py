@@ -155,6 +155,18 @@ def _analysis_script(evidence):  # noqa: ANN001, ANN202
                 "explanation": "The amendment says CA-7 was approved on 2024-03-01; the minutes say it was deferred.",
                 "supporting_evidence": [{"evidence_id": contract_id, "quote": "approved by the board on 2024-03-01"}],
                 "contradicting_evidence": [{"evidence_id": minutes_id, "quote": "was deferred and not approved"}],
+                "qualifying_evidence": [],
+                "relationship": {
+                    "statements_incompatible": "yes",
+                    "same_subject": "yes",
+                    "same_scope": "yes",
+                    "effective_periods_overlap": "yes",
+                    "both_operative": "yes",
+                    "specific_exception_applies": "no",
+                    "superseded_or_amended": "no",
+                    "resolved_by_documents": "no",
+                    "rationale": "Both describe the board decision on CA-7 of 2024-03-01.",
+                },
                 "uncertainty": "",
                 "recommended_action": "Obtain the signed board resolution.",
             },
@@ -252,6 +264,8 @@ def test_analysis_keeps_only_verifiable_findings_and_records_bounded_coverage(
     }
     contradiction = findings["Approval status of CA-7 conflicts between amendment and board minutes"]
     assert contradiction["finding_status"] == "confirmed_contradiction"
+    assert contradiction["assessment"]["relationship"]["same_subject"] == "yes"
+    assert contradiction["assessment"]["classification_notes"] == []
     assert contradiction["verification_passed"] is True
     assert contradiction["supporting_evidence"][0]["document_filename"] == "contract.txt"
     assert contradiction["contradicting_evidence"][0]["document_filename"] == "minutes.txt"
@@ -349,7 +363,7 @@ def test_system_status_reports_provider_state_without_secrets(
         unconfigured = client.get("/system/status").json()
         assert unconfigured["llm"]["configured"] is False
         assert unconfigured["retrieval_mode"] == "lexical_only"
-        assert unconfigured["schema_revision"] == "0005_auth_investigations"
+        assert unconfigured["schema_revision"] == "0006_finding_classification"
         assert [f["extension"] for f in unconfigured["supported_formats"]] == [".pdf", ".docx", ".xlsx", ".csv", ".txt"]
 
         monkeypatch.setattr(settings, "llm_provider", "openai_compatible")
@@ -406,11 +420,17 @@ def test_historical_evidence_is_redacted_when_reader_loses_document_access(
         )
         assert asked.status_code == 200
         assert asked.json()["entries"][0]["citations"][0]["excerpt"]
+        assert asked.json()["entries"][0]["verification"]["quote_checks"][0]["quote"] == "USD 120,000"
 
         client.patch(f"/documents/{doc_id}/access", headers=admin, json={"access_level": "restricted"})
-        redacted = client.get(f"/investigations/{inv['id']}", headers=analyst).json()["entries"][0]["citations"][0]
+        entry = client.get(f"/investigations/{inv['id']}", headers=analyst).json()["entries"][0]
+        redacted = entry["citations"][0]
         assert redacted["availability"] == "access_restricted"
         assert redacted["redacted"] is True
         assert redacted["excerpt"] is None and redacted["quote"] is None and redacted["document_filename"] is None
+        # Stored verification details carry verbatim quotes too; they follow the same restriction.
+        assert entry["verification"]["quote_checks"][0]["quote"] is None
+        assert entry["verification"]["quote_checks"][0]["verified"] is True
         visible_to_admin = client.get(f"/investigations/{inv['id']}", headers=admin).json()
         assert visible_to_admin["entries"][0]["citations"][0]["excerpt"]
+        assert visible_to_admin["entries"][0]["verification"]["quote_checks"][0]["quote"] == "USD 120,000"

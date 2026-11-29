@@ -7,7 +7,15 @@ import { useEffect, useRef, useState } from "react";
 import { FindingCard } from "@/components/finding-card";
 import { Button, EmptyState, Notice, PageHeader, Panel, Spinner } from "@/components/ui";
 import { api } from "@/lib/api";
-import { CATEGORY_LABELS, errorMessage, isAbort, REVIEW_LABELS, SEVERITY_LABELS, SEVERITY_ORDER } from "@/lib/format";
+import {
+  CATEGORY_LABELS,
+  errorMessage,
+  FINDING_STATUS_LABELS,
+  isAbort,
+  REVIEW_LABELS,
+  SEVERITY_LABELS,
+  SEVERITY_ORDER,
+} from "@/lib/format";
 import { useSystemStatus } from "@/lib/system-status";
 import type { Finding } from "@/lib/types";
 import { useResource } from "@/lib/use-resource";
@@ -121,10 +129,11 @@ function AnalysisRunner({ onCompleted }: { onCompleted: () => void }) {
 export default function FindingsPage() {
   const [severity, setSeverity] = useState("");
   const [category, setCategory] = useState("");
+  const [classification, setClassification] = useState("");
   const [review, setReview] = useState("open");
   const findings = useResource(
-    (signal) => api.listFindings({ severity, category, review_status: review }, signal),
-    [severity, category, review],
+    (signal) => api.listFindings({ severity, category, review_status: review, finding_status: classification }, signal),
+    [severity, category, review, classification],
   );
   const [expanded, setExpanded] = useState<Set<string>>(new Set());
 
@@ -141,8 +150,8 @@ export default function FindingsPage() {
   return (
     <div className="mx-auto max-w-6xl space-y-6 px-8 py-8">
       <PageHeader
-        title="Risk findings"
-        description="Verified findings from all investigations you can see. Findings are indicators for human review, not conclusions."
+        title="Findings"
+        description="Verified findings from all investigations you can see: risks to review, plus exceptions, resolved differences and informational notes that are not risks. Findings are indicators for human review, not conclusions."
       />
       <div className="grid gap-6 lg:grid-cols-[1fr_20rem]">
         <div className="space-y-4">
@@ -151,6 +160,12 @@ export default function FindingsPage() {
               <option value="">All severities</option>
               {SEVERITY_ORDER.map((s) => (
                 <option key={s} value={s}>{SEVERITY_LABELS[s]}</option>
+              ))}
+            </select>
+            <select aria-label="Classification" value={classification} onChange={(e) => setClassification(e.target.value)} className={select}>
+              <option value="">All classifications</option>
+              {Object.entries(FINDING_STATUS_LABELS).map(([value, label]) => (
+                <option key={value} value={value}>{label}</option>
               ))}
             </select>
             <select aria-label="Category" value={category} onChange={(e) => setCategory(e.target.value)} className={select}>

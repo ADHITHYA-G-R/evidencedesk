@@ -2,9 +2,9 @@
 
 import Link from "next/link";
 
-import { EmptyState, Notice, PageHeader, Panel, SeverityTag, Spinner, Tag } from "@/components/ui";
+import { EmptyState, FindingStatusTag, Notice, PageHeader, Panel, SeverityTag, Spinner, Tag } from "@/components/ui";
 import { api } from "@/lib/api";
-import { FINDING_STATUS_LABELS, formatDateTime, REVIEW_LABELS, SEVERITY_LABELS, SEVERITY_ORDER } from "@/lib/format";
+import { formatDateTime, REVIEW_LABELS, SEVERITY_LABELS, SEVERITY_ORDER } from "@/lib/format";
 import { useSystemStatus } from "@/lib/system-status";
 import { useResource } from "@/lib/use-resource";
 
@@ -33,7 +33,10 @@ export default function OverviewPage() {
   const status = useSystemStatus();
   const data = overview.data;
 
-  const openFindings = data ? Object.values(data.open_findings_by_severity).reduce((a, b) => a + b, 0) : 0;
+  // Severity calibration gives "info" to exactly the non-risk classifications, so it is never a risk count.
+  const openRisks = data
+    ? Object.entries(data.open_findings_by_severity).reduce((sum, [severity, n]) => (severity === "info" ? sum : sum + n), 0)
+    : 0;
   const attention = data
     ? (data.documents_by_status.failed ?? 0) +
       (data.documents_by_status.uploaded ?? 0) +
@@ -64,7 +67,7 @@ export default function OverviewPage() {
             <Figure label="Processed" value={data.documents_by_status.processed ?? 0} href="/documents" />
             <Figure label="Need attention" value={attention} href="/documents" />
             <Figure label="Investigations" value={data.investigations_total} href="/investigations" />
-            <Figure label="Open findings" value={openFindings} href="/findings" />
+            <Figure label="Open risk findings" value={openRisks} href="/findings" />
           </section>
 
           <div className="grid gap-6 lg:grid-cols-2">
@@ -111,7 +114,7 @@ export default function OverviewPage() {
                       >
                         <div className="flex items-center gap-2">
                           <SeverityTag severity={finding.severity} />
-                          <Tag>{FINDING_STATUS_LABELS[finding.finding_status]}</Tag>
+                          <FindingStatusTag status={finding.finding_status} />
                           {finding.review_status !== "open" ? <Tag tone="ok">{REVIEW_LABELS[finding.review_status]}</Tag> : null}
                         </div>
                         <p className="mt-1.5 truncate text-sm font-medium">{finding.title}</p>
@@ -130,7 +133,10 @@ export default function OverviewPage() {
                 <tbody className="divide-y divide-line">
                   {SEVERITY_ORDER.map((severity) => (
                     <tr key={severity}>
-                      <td className="py-2">{SEVERITY_LABELS[severity]}</td>
+                      <td className="py-2">
+                        {SEVERITY_LABELS[severity]}
+                        {severity === "info" ? <span className="text-muted"> (exceptions, resolved and informational; not risks)</span> : null}
+                      </td>
                       <td className="tabular py-2 text-right">{data.open_findings_by_severity[severity] ?? 0}</td>
                     </tr>
                   ))}

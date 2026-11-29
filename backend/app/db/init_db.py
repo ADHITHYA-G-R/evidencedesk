@@ -65,6 +65,8 @@ REQUIRED_CHUNK_COLUMNS = {
     "created_at",
 }
 
+REQUIRED_FINDING_COLUMNS = {"finding_status", "severity", "assessment_json"}
+
 REQUIRED_TABLES = {
     "documents",
     "document_blocks",
@@ -126,6 +128,16 @@ def verify_database_schema(bind: Engine = engine) -> None:
             f"Database schema ({target}) is outdated; document_chunks is missing "
             f"columns {sorted(missing_chunk_columns)}. Apply Alembic migrations with "
             "EVIDENCEDESK_DATABASE_URL set explicitly "
+            "(alembic upgrade head). Automatic create_all is disabled."
+        )
+
+    finding_columns = {column["name"] for column in inspector.get_columns("investigation_findings")}
+    missing_finding_columns = REQUIRED_FINDING_COLUMNS - finding_columns
+    if missing_finding_columns:
+        raise DatabaseSchemaError(
+            f"Database schema ({target}) is outdated; investigation_findings is missing "
+            f"columns {sorted(missing_finding_columns)}. Back up the database, then apply Alembic "
+            "migrations with EVIDENCEDESK_DATABASE_URL set explicitly "
             "(alembic upgrade head). Automatic create_all is disabled."
         )
 

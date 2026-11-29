@@ -22,7 +22,9 @@ function ProviderValue({ status }: { status: ProviderStatus }) {
   }
   return (
     <span className="flex flex-wrap items-center gap-2">
-      <Tag tone="ok">Configured</Tag>
+      <Tag tone="neutral" title="Settings are present. This does not confirm that the provider is reachable or the credentials work.">
+        Configured
+      </Tag>
       <span>{status.provider}</span>
       {status.model ? <span className="text-muted">· {status.model}</span> : null}
       {status.endpoint_scope ? (
@@ -318,6 +320,11 @@ export default function SettingsPage() {
                 ["Retrieval mode", retrievalLabel(data)],
               ]}
             />
+            <p className="mt-3 text-xs text-muted">
+              “Configured” means the server has the required settings; it is not a connectivity test. A provider that is unreachable or
+              rejects its credentials is reported when a question or analysis runs
+              {user?.role === "admin" && data.llm.provider === "anthropic" ? ", or by the model access check below." : "."}
+            </p>
             {data.embeddings.configured && data.retrieval_mode !== "hybrid" ? (
               <p className="mt-3 text-xs text-medium">
                 An embedding model is configured but no document has stored vectors yet, so search is lexical only. Run{" "}
@@ -343,6 +350,10 @@ export default function SettingsPage() {
             <p className="mt-3 text-xs text-muted">
               Maximum upload size {formatBytes(data.max_upload_bytes)}. PowerPoint, legacy Office formats, e-mail and scanned images (OCR) are not
               supported yet.
+            </p>
+            <p className="mt-2 text-xs text-muted">
+              PDFs are read from their embedded text layer. Tables drawn with ruling lines are also rendered cell by cell and cited by page;
+              tables without ruling lines remain plain page text.
             </p>
           </Panel>
           <Panel title="Analysis limits">

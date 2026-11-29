@@ -3,11 +3,12 @@
 from __future__ import annotations
 
 import hashlib
+import itertools
 import json
 import uuid
 from pathlib import Path
 
-import fitz
+import pymupdf
 import httpx
 import numpy as np
 import pytest
@@ -44,7 +45,7 @@ BACKEND_ROOT = Path(__file__).resolve().parents[1]
 
 
 def _make_pdf(pages: list[str]) -> bytes:
-    doc = fitz.open()
+    doc = pymupdf.open()
     try:
         for text_val in pages:
             page = doc.new_page()
@@ -348,3 +349,79 @@ def test_semantic_isolation_hybrid_rrf_and_lexical_fallback(retrieval_env, monke
         lex_only = retrieve_evidence(db, "cooling pump 38 kPa", embedding_provider=None)
         assert lex_only.mode is RetrievalMode.LEXICAL_ONLY
         assert lex_only.evidences[0].document_id == doc2.id
+
+
+_TIED_NAMES = ("delta", "amber", "echo", "bravo", "charlie")
+
+
+def _build_tied_corpus(root: Path, monkeypatch: pytest.MonkeyPatch, names: list[str]):
+    """Ingest identical-template documents whose chunks tie exactly in BM25 and cosine.
+
+    IDs are sequential in ingestion order, so ingesting ``names`` in a different order
+    reverses which document has the smaller ID.
+    """
+    uploads = root / "data" / "uploads"
+    uploads.mkdir(parents=True)
+    db_path = root / "data" / "tied.db"
+    monkeypatch.setenv("EVIDENCEDESK_DATABASE_URL", f"sqlite:///{db_path}")
+    cfg = Config(str(BACKEND_ROOT / "alembic.ini"))
+    cfg.set_main_option("script_location", str(BACKEND_ROOT / "alembic"))
+    cfg.set_main_option("sqlalchemy.url", f"sqlite:///{db_path}")
+    command.upgrade(cfg, "head")
+    engine = create_database_engine(f"sqlite:///{db_path}")
+    session_factory = create_write_session_factory(engine)
+    provider = _KeywordVectorProvider()
+    ids = itertools.count(1)
+    with monkeypatch.context() as patch:
+        patch.setattr(storage, "PROJECT_ROOT", root)
+        patch.setattr(storage, "UPLOAD_DIRECTORY", uploads)
+        patch.setattr(document_processing, "SessionLocal", session_factory)
+        patch.setattr(uuid, "uuid4", lambda: uuid.UUID(int=next(ids)))
+        with session_factory() as db:
+            for name in [*names, "pump"]:
+                text_val = (
+                    "Cooling pump differential pressure reached 38 kPa."
+                    if name == "pump"
+                    else f"{name.title()} Ledger supplier payment term is 30 calendar days."
+                )
+                doc = document_ingestion.ingest_uploaded_pdf(
+                    db, pdf_bytes=_make_pdf([text_val]), filename=f"{name}_terms.pdf"
+                )
+                document_processing.process_document(db, doc.id)
+                stored = db.get(type(doc), doc.id)
+                assert stored is not None
+                persist_document_embeddings(db, document=stored, provider=provider)
+    return engine, session_factory, provider
+
+
+def test_tied_scores_rank_identically_across_ingestions_and_repeated_runs(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(settings, "embedding_provider", "none")
+    corpora = [
+        _build_tied_corpus(tmp_path / "a", monkeypatch, list(_TIED_NAMES)),
+        _build_tied_corpus(tmp_path / "b", monkeypatch, list(reversed(_TIED_NAMES))),
+    ]
+    query = "supplier payment term 30 days"
+    expected = [f"{name}_terms.pdf" for name in sorted(_TIED_NAMES)]
+    try:
+        for use_semantic in (True, False):
+            orders = []
+            for _engine, session_factory, provider in corpora:
+                with session_factory() as db:
+                    for _ in range(3):
+                        result = retrieve_evidence(
+                            db, query, embedding_provider=provider if use_semantic else None
+                        )
+                        assert result.mode is (
+                            RetrievalMode.HYBRID if use_semantic else RetrievalMode.LEXICAL_ONLY
+                        )
+                        tied = [ev for ev in result.evidences if ev.filename != "pump_terms.pdf"]
+                        assert len({ev.lexical_score for ev in tied}) == 1
+                        if use_semantic:
+                            assert len({round(ev.semantic_score, 9) for ev in tied}) == 1
+                        orders.append([ev.filename for ev in tied])
+            assert all(order == expected for order in orders), orders
+    finally:
+        for engine, _factory, _provider in corpora:
+            engine.dispose()

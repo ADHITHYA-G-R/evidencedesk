@@ -30,6 +30,7 @@ import numpy as np
 from pydantic import SecretStr
 
 from app.core.config import PROJECT_ROOT, Settings, settings
+from app.core.external_requests import guarded_transport
 
 
 class EmbeddingError(Exception):
@@ -229,7 +230,7 @@ class OpenAICompatibleEmbeddingProvider:
         url = f"{self._base_url}/embeddings"
         with httpx.Client(
             timeout=self._timeout_seconds,
-            transport=self._transport,
+            transport=guarded_transport(self._transport),
         ) as client:
             for offset in range(0, len(texts), self._batch_size):
                 batch = list(texts[offset : offset + self._batch_size])
